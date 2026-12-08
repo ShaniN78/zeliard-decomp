@@ -1,31 +1,63 @@
-Zeliard (C port) @VERSION@ for Windows, 64-bit
-===============================================
+Zeliard remake port @VERSION@ for Windows, 64-bit
+=================================================
 
-This is a from-scratch C port of the 1987 Game Arts game Zeliard.  It does NOT
-include the game.  You need your own copy of the original DOS game files
-(ZELRES1.SAR, GAME.BIN, STDPLY.BIN, the *.USR and *.BIN files, and so on).
+This is the SDL2 port of Zeliard (the awkto/zeliard-decomp engine) with the
+remake options: a zeliard.ini, a higher jump, pixel-art upscalers, and HD
+replacement art.  It does NOT include the game.  You need your own copy of
+the original DOS files.
 
-Running
--------
-1. Copy the original game files into a folder, for example C:\Games\Zeliard.
-   File-name case does not matter.
-2. Open a Command Prompt (or PowerShell) in the folder holding zeliard.exe:
+Quick start
+-----------
+1. Unzip this archive.  Leave zeliard.exe, SDL2.dll, zeliard.ini and this
+   file in the same folder.
+2. Make a folder named zeliard next to zeliard.exe and copy the original
+   game files into it (ZELRES1.SAR, ZELRES2.SAR, ZELRES3.SAR, GAME.BIN,
+   STDPLY.BIN, and the rest).  Capitalisation does not matter.
+3. Double-click zeliard.exe, or from a Command Prompt in that folder:
+
+       zeliard.exe
+
+   To point at the files somewhere else, either uncomment dir= in
+   zeliard.ini or run:
 
        zeliard.exe --dir C:\Games\Zeliard
 
-   Run  zeliard.exe --help  for every option: display filters, video modes,
-   key and controller remapping, windowed/fullscreen.
-3. Settings are kept in %APPDATA%\awkto\zeliard (or next to the program, if
-   SDL cannot find that folder).  Command-line flags override them.
+Settings (zeliard.ini)
+----------------------
+The zeliard.ini next to zeliard.exe is the one the program reads.  Open it
+in Notepad.  Every option is commented out, so the game starts as the
+original.  Remove the # in front of a line to turn it on.
+
+  jump_height=4     how many rows a jump rises (original is 2, or 4 with
+                    the Feruza shoes, which still double this number)
+  fall_speed=1      rows fallen per frame (original is 1)
+  jump_couple=off   off leaves conveyor belts and ice alone; conveyor,
+                    ice, or both make those follow the taller jump
+  upscale=xbr2      none, scale2x, scale3x, hq2x, xbr2, xbr4
+  filter=crt        integer, sharp, smooth, scanlines, soft-scanlines,
+                    crt, crt-curved
+  fullscreen=1      0 window, 1 fullscreen
+  dir=...           folder of the original files, if it is not .\zeliard
+
+The program rewrites zeliard.ini when it exits.  The comments go away; the
+values you turned on stay.  Command-line flags override the file for that
+run.  zeliard.exe --help lists every flag.
+
+Replacement art
+---------------
+Put PNG replacements in an hd or mods folder next to zeliard.exe.  The
+names are in REMAKE.md in the source tree (tiles\mpp1\cell_01.png,
+hero\cell_0a.png, and so on).  No folder means the original graphics.
 
 Files in this zip
 -----------------
-zeliard.exe        the game (console subsystem: messages appear in the terminal)
+zeliard.exe        the game
 SDL2.dll           SDL 2.30.9 (zlib licence, see SDL2-LICENSE.txt)
-LICENSE            MIT licence of the port
+zeliard.ini        commented settings; edit this
 README.txt         this file
+LICENSE            MIT licence of the port
 
-Save sync: --sync talks to a zeliard-wasm saves server over http/https using the
-Windows built-in WinHTTP (no extra DLLs); see docs/SYNC.md.
+There are no original game files in this zip.
 
-Source and issues: https://github.com/awkto/zeliard-decomp
+Source: https://github.com/ShaniN78/zeliard-decomp
+Engine: https://github.com/awkto/zeliard-decomp (MIT)

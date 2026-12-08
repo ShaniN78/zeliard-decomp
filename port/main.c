@@ -2587,7 +2587,8 @@ static void usage(void)
         "               [--frames N] [--sound] [--verbose]\n"
         "               [--no-music] [--speaker | --tandy | --audio adlib|speaker|tandy] [--music N] [--dump-audio FILE.wav]\n"
         "  --dir       directory holding ZELRES1-3.SAR (default: --dir, else $ZELIARD_DATA,\n"
-        "              else the folder the config remembered, else zeliard/, ../zeliard/, ./)\n"
+        "              else the folder the config remembered, else <exe>/zeliard, else\n"
+        "              zeliard/, ../zeliard/, ./)\n"
         "  --map N     system map index (0 = MP10 .. 0x1E = MPA0; default 0)\n"
         "  --pos C R   hero top-left map cell (default: the MURALLA door in MP10, 61 7)\n"
         "  --town N    start in town N (0 cmap .. 9 esmp; 1 = Muralla) instead of a cavern\n"
@@ -2616,8 +2617,9 @@ static void usage(void)
         "  --fall-speed N    rows fallen per frame (1..8, default 1).  Air control stays once per frame.\n"
         "  --jump-couple M   off (default) | conveyor | ice | both.  Lets the taller jump feed the\n"
         "              conveyor kick (max_rise>>1) and/or the ice-slide refill.\n"
-        "  --hd DIR    folder of replacement PNGs (also hd/ and mods/ next to the working\n"
-        "              directory, and hd= / mods= in zeliard.ini).  See REMAKE.md.\n"
+        "  --hd DIR    folder of replacement PNGs (also hd/ and mods/ next to the executable,\n"
+        "              next to the game files, and in the working directory; hd= / mods=\n"
+        "              in zeliard.ini).  See REMAKE.md.\n"
         "  --touch M   on-screen touch controls: auto (default: shown on the first touch,\n"
         "              hidden again by keyboard or controller use), on or off; size, opacity and\n"
         "              height are touch.size / touch.opacity / touch.height in zeliard.ini,\n"
@@ -4141,6 +4143,11 @@ static void town_present(Town *t)
  * Both are pure path computations; no SDL subsystem needs to be up. */
 static void config_resolve_path(char *out, size_t n, const char *argv0)
 {
+    /* A zeliard.ini sitting next to the executable (the Windows zip) is the
+     * file the player edits.  It wins over AppData so the sample in the zip
+     * is what actually runs.  Absent, the pref path is unchanged. */
+    shell_locate_exe(argv0);
+    if (config_ini_beside(out, n, shell_exe_dir())) return;
 #ifdef HAVE_SDL
     char *pref = SDL_GetPrefPath("awkto", "zeliard");
     if (pref) { snprintf(out, n, "%szeliard.ini", pref); SDL_free(pref); return; }
@@ -4215,6 +4222,7 @@ static void no_game_files(const char *cfgpath, const char *datadir, int headless
         "They are copyrighted and are not included with this port.  Put the\n"
         "original files (ZELRES1.SAR, ZELRES2.SAR, ZELRES3.SAR, GAME.BIN, ...)\n"
         "in one of these folders:\n"
+        "    a zeliard folder next to this program\n"
         "    zeliard/    ../zeliard/    ./\n"
         "or point at them with $ZELIARD_DATA or --dir, or, for an installed copy, the per-user folder\n    %s\n"
         "or start it with  --dir /path/to/the/files\n\n"
@@ -4698,6 +4706,11 @@ int main(int argc, char **argv)
     if (!a.headless && cfg.mods[0]) hd_load(cfg.mods);
     {
         char beside[CONFIG_PATH_MAX];
+        const char *ex = shell_exe_dir();
+        if (ex && *ex) {
+            snprintf(beside, sizeof beside, "%s/hd", ex); hd_load(beside);
+            snprintf(beside, sizeof beside, "%s/mods", ex); hd_load(beside);
+        }
         snprintf(beside, sizeof beside, "%s/hd", gdir); hd_load(beside);
         snprintf(beside, sizeof beside, "%s/mods", gdir); hd_load(beside);
     }

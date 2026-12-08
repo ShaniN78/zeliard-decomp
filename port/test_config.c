@@ -187,6 +187,23 @@ static void t_paths(void)
 
     config_default_path(out, sizeof out, "/opt/zel/zeliard");
     ck(!strcmp(out, "/opt/zel/zeliard.ini"), "next to the binary when there is no home");
+
+    ck(config_ini_beside(out, sizeof out, "/tmp/zel_no_such_exe_dir") == 0, "no ini beside a missing folder");
+    {
+        char base[] = "/tmp/zel_ini_beside_XXXXXX";
+        if (mkdtemp(base)) {
+            char ini[CONFIG_PATH_MAX];
+            snprintf(ini, sizeof ini, "%s/zeliard.ini", base);
+            FILE *f = fopen(ini, "wb");
+            if (f) { fputs("# sample\njump_height=4\n", f); fclose(f); }
+            ck(config_ini_beside(out, sizeof out, base) == 1 && !strcmp(out, ini),
+               "an ini next to the executable is the one that is used");
+            Config c; config_load(&c, out);
+            ck(c.jump_height == 4, "that ini's jump_height is read");
+            remove(ini);
+            rmdir(base);
+        }
+    }
 }
 
 /* ----------------------------------------------- key.* / pad.* (step 2) */

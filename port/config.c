@@ -274,6 +274,22 @@ int config_save(const Config *c)
     return 0;
 }
 
+int config_ini_beside(char *out, size_t n, const char *exe_dir)
+{
+    if (!exe_dir || !*exe_dir) return 0;
+    char path[CONFIG_PATH_MAX];
+    snprintf(path, sizeof path, "%s/zeliard.ini", exe_dir);
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        snprintf(path, sizeof path, "%s\\zeliard.ini", exe_dir);
+        f = fopen(path, "rb");
+    }
+    if (!f) return 0;
+    fclose(f);
+    snprintf(out, n, "%s", path);
+    return 1;
+}
+
 void config_default_path(char *out, size_t n, const char *argv0)
 {
     const char *xdg = getenv("XDG_CONFIG_HOME");

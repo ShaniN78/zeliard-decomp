@@ -68,10 +68,16 @@ typedef struct Shell {
 } Shell;
 
 /* The game folder, in the order `--dir`, $ZELIARD_DATA, the config's remembered
- * folder (set with shell_set_config_dir), then zeliard/, ../zeliard/, ./.  A
- * candidate only counts when ZELRES1-3.SAR are all there (game_fopen: upper- or
- * lower-case).  Returns NULL when none of them has the files. */
+ * folder (set with shell_set_config_dir), `<exe>/zeliard`, the exe's own
+ * folder, `<pref>/game`, then zeliard/, ../zeliard/, ./.  A candidate only
+ * counts when ZELRES1-3.SAR are all there (game_fopen: upper- or lower-case).
+ * Returns NULL when none of them has the files. */
 const char *shell_find_dir(const char *hint);
+/* Directory that holds this process's executable (no trailing slash), or "".
+ * shell_locate_exe fills it from the OS (GetModuleFileName / /proc/self/exe)
+ * and falls back to argv0.  Call it once at startup, before shell_find_dir. */
+void shell_locate_exe(const char *argv0);
+const char *shell_exe_dir(void);
 /* The folder `config.c` remembered, consulted by shell_find_dir between the
  * --dir hint and the built-in probes.  NULL or "" clears it. */
 void shell_set_config_dir(const char *dir);

@@ -110,4 +110,10 @@ int  config_save(const Config *c);
  * $HOME/.config/zeliard/zeliard.ini, else `zeliard.ini` next to argv0. */
 void config_default_path(char *out, size_t n, const char *argv0);
 
+/* If `<exe_dir>/zeliard.ini` exists, copy that path to `out` and return 1.
+ * A shipped Windows zip drops the sample ini next to zeliard.exe; that file
+ * wins over the AppData copy so editing the unzipped ini is what the program
+ * reads.  Returns 0 when the file is not there. */
+int config_ini_beside(char *out, size_t n, const char *exe_dir);
+
 #endif

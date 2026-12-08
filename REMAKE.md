@@ -8,6 +8,18 @@ document is the extra layer on top: where the original data lives, the
 The original game is copyright Game Arts / Sierra On-Line. It is not in this
 repository. The port reads a copy you supply.
 
+## Windows
+
+`packaging/windows/build.sh` cross-compiles a 64-bit zip: `zeliard.exe`,
+`SDL2.dll`, a commented `zeliard.ini`, and `README.txt`.  No game files are
+put in the zip.  On Windows the program looks for `zeliard\`, `hd\` and
+`mods\` next to `zeliard.exe`, and reads `zeliard.ini` from that same folder
+when the file is there (otherwise it uses `%APPDATA%\awkto\zeliard`).
+
+```sh
+packaging/windows/build.sh remake-v0.1.0
+```
+
 ## Build
 
 The port is C11. SDL2 is optional: without the headers the same binary still
