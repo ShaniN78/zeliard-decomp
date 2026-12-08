@@ -173,7 +173,7 @@ test_present: test_present.o present.o
 
 # the touch overlay (#54): the layout/hit-test half is pure C and is tested
 # without a window; the SDL half renders into a software renderer for the shot.
-test_touch: test_touch.o touch.o statekeys.o png.o present.o menufont.o
+test_touch: test_touch.o touch.o statekeys.o png.o miniz.o present.o menufont.o
 	$(CC) -o $@ $^ $(LIBS)
 
 # every object depends on every header: a hand-kept list went stale (video_gd.h was
