@@ -173,7 +173,7 @@ test_present: test_present.o present.o
 
 # the touch overlay (#54): the layout/hit-test half is pure C and is tested
 # without a window; the SDL half renders into a software renderer for the shot.
-test_touch: test_touch.o touch.o statekeys.o png.o present.o menufont.o
+test_touch: test_touch.o touch.o statekeys.o png.o miniz.o present.o menufont.o
 	$(CC) -o $@ $^ $(LIBS)
 
 # every object depends on every header: a hand-kept list went stale (video_gd.h was
@@ -1042,6 +1042,12 @@ FUZZ_OBJ     = $(CORE:%.o=fuzz/obj/%.o)
 fuzz/obj/%.o: %.c
 	@mkdir -p fuzz/obj
 	$(FUZZ_CC) $(FUZZ_CFLAGS) $(FUZZ_SAN) -fsanitize=fuzzer-no-link -c -o $@ $<
+
+# miniz.c lives under third_party/, so the %.c pattern above cannot see it.
+# png.c (in CORE, so in every harness) calls mz_uncompress.
+fuzz/obj/miniz.o: third_party/miniz/miniz.c third_party/miniz/miniz.h
+	@mkdir -p fuzz/obj
+	$(FUZZ_CC) $(FUZZ_CFLAGS) $(FUZZ_SAN) -fsanitize=fuzzer-no-link -w -DMINIZ_NO_STDIO -c -o $@ $<
 
 fuzz/fuzz_%: fuzz/fuzz_%.c $(FUZZ_OBJ)
 	$(FUZZ_CC) $(FUZZ_CFLAGS) $(FUZZ_SAN) -fsanitize=fuzzer -o $@ $^ -lm
