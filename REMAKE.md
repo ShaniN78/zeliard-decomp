@@ -20,6 +20,15 @@ when the file is there (otherwise it uses `%APPDATA%\awkto\zeliard`).
 packaging/windows/build.sh remake-v0.1.0
 ```
 
+A push to `main` builds the same zip and publishes it as a prerelease on the
+fixed tag `latest`. The asset name does not change, so this URL always
+downloads the newest build:
+
+https://github.com/ShaniN78/zeliard-decomp/releases/download/latest/zeliard-remake-windows-x64.zip
+
+Versioned `v*` tags still get their own release, with a versioned filename.
+The Linux package workflow does not run on `main`.
+
 ## Build
 
 The port is C11. SDL2 is optional: without the headers the same binary still

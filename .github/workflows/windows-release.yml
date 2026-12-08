@@ -1,16 +1,19 @@
-# Windows zip for the C port: zeliard.exe + SDL2.dll + README.txt + LICENSE,
-# cross-compiled on a Linux runner with mingw-w64 (no MSYS2: its MINGW64
-# packages vanish without warning).  SDL2 is the pinned libsdl.org mingw dev
-# release, checksum-verified by packaging/windows/build.sh.  No game data is
-# read or shipped.
+# Windows zip for the C port: zeliard.exe, SDL2.dll, a commented zeliard.ini,
+# README.txt, LICENSE, SDL2-LICENSE.txt.  Cross-compiled on a Linux runner with
+# mingw-w64.  SDL2 is the pinned libsdl.org mingw dev release, checksum-verified
+# by packaging/windows/build.sh.  No game data is read or shipped.
 #
-# * v* tag               -> zip attached to that tag's GitHub release.  The Linux
-#                           workflow does the same; softprops/action-gh-release
-#                           creates the release or, if the other job got there
-#                           first, uploads into it, so the two never block or
-#                           race each other.
-# * push to ci/windows*  -> build only, zip as a workflow artifact (validate here
-#                           before ever tagging).
+# * push to main         -> build and publish a rolling prerelease on the fixed
+#                           tag `latest`.  The tag moves to this commit and the
+#                           asset name stays zeliard-remake-windows-x64.zip, so
+#                           .../releases/download/latest/zeliard-remake-windows-x64.zip
+#                           always fetches the newest main build.
+# * v* tag               -> zip attached to that tag's GitHub release (versioned
+#                           filename).  The Linux workflow does the same on v*
+#                           tags only; it does not run on main, and this
+#                           workflow's concurrency group is its own, so the two
+#                           do not cancel each other.
+# * push to ci/windows*  -> build only, zip as a workflow artifact.
 # * workflow_dispatch    -> same, artifact only.
 name: Windows release
 
@@ -19,21 +22,29 @@ on:
     tags:
       - 'v*'
     branches:
+      - main
       - 'ci/windows*'
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# Overlapping pushes to the same ref cancel the older run.  Tag releases are
+# left to finish.  The group name is this workflow only, so a Linux release
+# job on a v* tag is not cancelled by it.
+concurrency:
+  group: windows-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
 jobs:
   package:
     runs-on: ubuntu-latest
     permissions:
-      contents: write   # create/upload the release
+      contents: write   # create/upload the release and move the latest tag
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0   # git describe for untagged builds
+          fetch-depth: 0   # git describe for untagged builds; full sha for latest
 
       - name: Install mingw-w64
         run: |
@@ -41,7 +52,13 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 make zip unzip curl
 
       - name: Build the zip
-        run: ./packaging/windows/build.sh   # version: git describe, which on a v* tag is the tag
+        run: |
+          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            # README inside the rolling zip names the commit it was built from.
+            ./packaging/windows/build.sh "$(git rev-parse --short HEAD)"
+          else
+            ./packaging/windows/build.sh   # version: git describe, which on a v* tag is the tag
+          fi
 
       - name: Check imported DLLs
         run: |
@@ -51,6 +68,11 @@ jobs:
           ! x86_64-w64-mingw32-objdump -p build/win/stage/*/zeliard.exe | awk '/DLL Name/{print tolower($3)}' \
             | grep -Evx 'sdl2\.dll|kernel32\.dll|msvcrt\.dll|shell32\.dll|user32\.dll|gdi32\.dll|advapi32\.dll|ole32\.dll|oleaut32\.dll|winmm\.dll|imm32\.dll|setupapi\.dll|version\.dll|ws2_32\.dll|winhttp\.dll|api-ms-win-crt-.*\.dll|ucrtbase\.dll'
 
+      - name: Check zip contents
+        run: |
+          zip=$(echo build/win/zeliard-*-windows-x64.zip)
+          ./packaging/windows/check-zip.sh "$zip"
+
       - name: Upload workflow artifact (non-tag runs)
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         uses: actions/upload-artifact@v4
@@ -58,8 +80,58 @@ jobs:
           name: zeliard-windows
           path: build/win/*.zip
 
-      - name: Create or update the release
+      - name: Create or update the versioned release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: build/win/*.zip
+
+      - name: Publish the rolling latest release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          short=$(git rev-parse --short HEAD)
+          when=$(git show -s --format=%cI HEAD)
+          built=$(echo build/win/zeliard-*-windows-x64.zip)
+          asset="${RUNNER_TEMP}/zeliard-remake-windows-x64.zip"
+          cp "$built" "$asset"
+          ./packaging/windows/check-zip.sh "$asset"
+
+          notes=$(cat <<EOF
+          Rolling Windows x64 build of \`main\`.
+
+          - Commit: \`${sha}\`
+          - Date: ${when}
+          - Tree: https://github.com/${GITHUB_REPOSITORY}/commit/${sha}
+
+          Unzip, put your own copy of the original game in a folder named \`zeliard\` next to \`zeliard.exe\`, and run. This zip does not include the game.
+
+          Stable download: https://github.com/${GITHUB_REPOSITORY}/releases/download/latest/zeliard-remake-windows-x64.zip
+          EOF
+          )
+          # The heredoc above is indented because of this script; strip the
+          # common leading spaces so the release notes are flush left.
+          notes=$(printf '%s\n' "$notes" | sed 's/^          //')
+
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/latest" >/dev/null 2>&1; then
+            gh api --method PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/latest" \
+              -f sha="$sha" -F force=true >/dev/null
+          else
+            gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+              -f ref="refs/tags/latest" -f sha="$sha" >/dev/null
+          fi
+
+          title="Zeliard remake for Windows (latest)"
+          if gh release view latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit latest --repo "$GITHUB_REPOSITORY" \
+              --prerelease --target "$sha" --title "$title" --notes "$notes"
+            gh release upload latest "$asset" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create latest --repo "$GITHUB_REPOSITORY" \
+              --prerelease --target "$sha" --title "$title" --notes "$notes" \
+              "$asset"
+          fi
+          echo "published latest @ ${short}"
