@@ -1,7 +1,9 @@
 # original copyrighted game files — bring your own copy
 /zeliard/
-# generated from the game files
+/data/
+# generated from the game files (SAR unpack, grp2png, the HD export tool)
 /extracted/
+/hd-export/
 # disassembly of copyrighted binaries — regenerate with tools/disasm.sh
 /disasm/
 __pycache__/

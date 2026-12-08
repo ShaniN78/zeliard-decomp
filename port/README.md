@@ -52,10 +52,10 @@ keyboard: once for the fight, once for the reward the map hands back afterwards
 ```
 cd port
 make                 # port/zeliard (SDL2 if pkg-config/sdl2-config finds it, else headless) + 17 test binaries
-make test            # physics (221) + combat/AI (260) + town (176) + boss (642) + shop (205)
+make test            # physics (241) + combat/AI (260) + town (174) + boss (642) + shop (205)
                      #   + status (93) + playthrough (207) + audio (426) + cutscene (52)
-                     #   + video (198) + config (367) + sync (144) + mapview (113) + smooth (255)
-                     #   + legend (149) + prompt (62) = 3570 assertions.  Needs no game files:
+                     #   + video (216) + config (381) + sync (144) + mapview (113) + smooth (255)
+                     #   + legend (149) + prompt (62) = 3620 assertions.  Needs no game files:
                      #   every binary skips its data half when zeliard/ is not there.
 make verify          # 235 headless renders diffed against the DOSBox captures in docs/screenshots/,
                      #   plus the gd decoders vs tools/grp2png.py over all 31 intro/ending resources
@@ -1391,7 +1391,7 @@ scroll_row 61).  The map header's own start (26,16) is a different entry; use
   not scripted at all.  Shops are answered frame by frame: the driver pages the text
   with the select button and walks the cursor to the row the route names, using the
   `in_menu` / `menu_row` that `menu_select` now publishes.
-* `test_physics.c` — 221 assertions (idle, walk, walls, jumps, ceilings, gaps, edge
+* `test_physics.c` — 241 assertions (idle, walk, walls, jumps, ceilings, gaps, edge
   fall, ladders, conveyor, hazard, currents/updraft (2 per frame, and the frame still
   renders: #60), MP10 door/platform, elevators and the fixture-C
   patrol, locked doors + keys + the message-box lifetime, the C00C patch list, the
@@ -1461,7 +1461,7 @@ scroll_row 61).  The map header's own start (26,16) is a different entry; use
   teaches none); and the phases `--fast-talk` paces by (#148): a church visit has
   boundaries while the printer runs, while a key is awaited (a page wait inside the
   printer counts as a key wait) and in the heal, and `in_text` / `in_input` are 0 after it.
-* `test_town.c` — 176 assertions: the mrmp header, doors, cave record, exits, NPCs,
+* `test_town.c` — 174 assertions: the mrmp header, doors, cave record, exits, NPCs,
   walker range and dialogue; the mpat block list; the walk/scroll model and the block
   list; the door ±1 window; the edge exit; NPC markers, the type-1 walker's 2-frame
   cadence and the type-3 facing rule; Space dialogue in and out of range; the
@@ -1610,7 +1610,7 @@ scroll_row 61).  The map header's own start (26,16) is a different entry; use
     same eight through `audio_sfx_pace(2)`, handed over four at a time as a callback
     chunk sees them, come out as eight separate blips 2 ticks apart (measured on the
     rendered WAV, quarter-tick windows of the sample-to-sample difference).
-* `test_config.c` — 367 assertions over the settings file (#42, the smooth modes #138 and #161's hybrid, the `touch=`, `touch.haptics` and `orientation` keys #139, `split_step` #143 (off / sprites / wipe, #161), `smooth_lock` #161, `fix_feather` #150, `fast_talk` #148, `speed` #145, `modern_ui` #152, `modern_controls` and `touch.speed_strip` #154, `touch.height` #157, `touch.pills` #160), the attack-shortcut pulse machine, where Modern controls' JUMP goes (`ctl_jump`, #154), SWIPE in the air (`swipe_air` / `hero_airborne`, #158) and the in-game menu's model, layout and font (#139: navigation, wrapping choices, sliders, disabled rows, the confirm page, the desktop and mobile rows and layouts, hit-testing; #160's split Save / Load state rows: Right onto the square and Left off it, Enter on either part, a dim square, the square's rect and hits in both layouts and orientations; #163's remembered place (Close vs Back, the page stack, row, square and scroll kept, forgotten after Resume / save / load / Restore / the Quit confirm, kept by the map, the L key's fresh legend, rows that changed meanwhile, a tap outside the panel) and the quick save's arm and confirm (empty slot: one press; arm, confirm, every way it disarms; quick load and the slot rows unguarded)): the sentinels
+* `test_config.c` — 381 assertions over the settings file (#42, the smooth modes #138 and #161's hybrid, the `touch=`, `touch.haptics` and `orientation` keys #139, `split_step` #143 (off / sprites / wipe, #161), `smooth_lock` #161, `fix_feather` #150, `fast_talk` #148, `speed` #145, `modern_ui` #152, `modern_controls` and `touch.speed_strip` #154, `touch.height` #157, `touch.pills` #160), the attack-shortcut pulse machine, where Modern controls' JUMP goes (`ctl_jump`, #154), SWIPE in the air (`swipe_air` / `hero_airborne`, #158) and the in-game menu's model, layout and font (#139: navigation, wrapping choices, sliders, disabled rows, the confirm page, the desktop and mobile rows and layouts, hit-testing; #160's split Save / Load state rows: Right onto the square and Left off it, Enter on either part, a dim square, the square's rect and hits in both layouts and orientations; #163's remembered place (Close vs Back, the page stack, row, square and scroll kept, forgotten after Resume / save / load / Restore / the Quit confirm, kept by the map, the L key's fresh legend, rows that changed meanwhile, a tap outside the panel) and the quick save's arm and confirm (empty slot: one press; arm, confirm, every way it disarms; quick load and the slot rows unguarded)): the sentinels
   `config_init` leaves, a full `key=value` parse, the lines it ignores (junk, a
   bare `=`, an unknown key, a bad boolean) and the whitespace/CRLF trimming, the
   `on`/`off`/`true`/`no` spellings, a lossless render+parse round trip, the atomic

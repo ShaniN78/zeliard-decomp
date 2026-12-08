@@ -269,17 +269,28 @@ static void walk_right(Game *g)
     if (g->vstate == V_GROUND) { g->hero_anim = (uint8_t)((g->hero_anim + 1) & 0x7F); g->door_msg_latch = 0; }
 }
 
-/* 6545: one row of rise while "up" is held, at most max_rise rows */
+/* The cap the original stores in [9F0D]: 2 rows, 4 with Feruza shoes ([9E]==1). */
+static int vanilla_rise(const Game *g) { return g->shoes == 1 ? 4 : 2; }
+
+/* 6545: one row of rise while "up" is held, at most max_rise rows.
+ * The ice refill and the conveyor kick both read that cap in the original.
+ * A configured jump leaves them on the vanilla cap unless tune_couple says
+ * otherwise, so a taller hop does not lengthen a belt kick or an ice slide. */
 static void rise(Game *g)
 {
-    if (++g->ice_slide > 9) g->ice_slide = 10;
+    int refill = 1;
+    if (g->tune_on && g->tune_jump && !(g->tune_couple & 2) && g->rise_rows > vanilla_rise(g))
+        refill = 0;
+    if (refill) { if (++g->ice_slide > 9) g->ice_slide = 10; }
     if (g->on_ladder) return;
     g->crouching = 0;
     if (g->rise_rows < g->max_rise) {
         int s = wrap_up(g, game_hero_cell(g) + ring_delta(g, -1, 1));                     /* row-1, col+1 */
         if (passable_wall(g->ring[s])) {
+            int kick = g->max_rise;
+            if (g->tune_on && g->tune_jump && !(g->tune_couple & 1)) kick = vanilla_rise(g);
             g->hero_anim = 0; g->hero_flags &= (uint8_t)~WALKING; g->vstate = V_RISE;
-            g->conveyor_kick = g->max_rise >> 1;
+            g->conveyor_kick = (uint8_t)(kick >> 1);
             g->rise_rows++;
             if (g->hero_scr_row < 7) scroll_up(g); else g->hero_scr_row--;
             return;
@@ -535,10 +546,21 @@ static int gravity(Game *g)
     conveyor_check(g);
     if (floor_under_hero(g)) return land(g);
 
-    g->fall_rows++;
-    if (g->rise_rows) { g->rise_rows--; g->hero_scr_row++; } else scroll_down(g);
-    if (!(g->hero_flags & WALKING)) {
-        if (is_ladder(g->ring[wrap_down(g, game_hero_cell(g) + ring_delta(g, 2, 1))])) { g->on_ladder = 0xFF; return 0; }
+    /* One row per frame unless tune_fall asks for more.  The extra rows stop
+     * on a floor or a ladder; horizontal air control below still runs once. */
+    int nfall = (g->tune_on && g->tune_fall > 1) ? g->tune_fall : 1;
+    if (nfall > 8) nfall = 8;
+    for (int fi = 0; fi < nfall; fi++) {
+        if (fi && floor_under_hero(g)) {
+            g->hero_anim = 0x80;
+            g->vstate = V_FALL;
+            return land(g);
+        }
+        g->fall_rows++;
+        if (g->rise_rows) { g->rise_rows--; g->hero_scr_row++; } else scroll_down(g);
+        if (!(g->hero_flags & WALKING)) {
+            if (is_ladder(g->ring[wrap_down(g, game_hero_cell(g) + ring_delta(g, 2, 1))])) { g->on_ladder = 0xFF; return 0; }
+        }
     }
     g->hero_anim = 0x80;
     uint8_t was = g->vstate; g->vstate = V_FALL;
@@ -969,7 +991,19 @@ static void hazard_check(Game *g)
 /* 6F9B: the per-frame simulation of everything but the hero, then render + wait */
 static void frame(Game *g)
 {
-    g->max_rise = g->shoes == 1 ? 4 : 2;
+    if (!g->tune_on)
+        g->max_rise = g->shoes == 1 ? 4 : 2;
+    else if (!g->tune_jump)
+        g->max_rise = (uint8_t)((g->shoes == 1 && !g->tune_no_shoes) ? 4 : 2);
+    else {
+        int cap = g->tune_rows;
+        if (cap > 64) cap = 64;
+        if (g->shoes == 1 && !g->tune_no_shoes) {
+            cap *= 2;
+            if (cap > 64) cap = 64;
+        }
+        g->max_rise = (uint8_t)cap;
+    }
     special_tiles_check(g);                                             /* 7699 (returns to 6FAC) */
     if (g->vstate == V_GROUND) {                                        /* 6FAC vertical re-centring */
         g->rise_rows = 0;
@@ -1255,6 +1289,24 @@ void game_step(Game *g)
 }
 
 void game_first_frame(Game *g) { frame(g); }
+
+void game_set_tuning(Game *g, int jump_rows, int fall_rows_per_frame, int shoes_boost, int couple)
+{
+    g->tune_on = g->tune_jump = g->tune_rows = g->tune_no_shoes = g->tune_fall = g->tune_couple = 0;
+    if (jump_rows >= 0) {
+        if (jump_rows > 64) jump_rows = 64;
+        g->tune_on = 1;
+        g->tune_jump = 1;
+        g->tune_rows = (uint8_t)jump_rows;
+    }
+    if (fall_rows_per_frame > 1) {
+        if (fall_rows_per_frame > 8) fall_rows_per_frame = 8;
+        g->tune_on = 1;
+        g->tune_fall = (uint8_t)fall_rows_per_frame;
+    }
+    if (!shoes_boost) { g->tune_on = 1; g->tune_no_shoes = 1; }
+    if (couple) { g->tune_on = 1; g->tune_couple = (uint8_t)(couple & 3); }
+}
 
 void game_init(Game *g, const Map *m, const Tileset *t)
 {

@@ -953,6 +953,37 @@ static void t_menu(void)
     { Config z; config_init(&z); config_parse(&z, "touch.pills=bottom\n"); ck(z.touch_pills == 1, "...and read again"); }
 }
 
+static void t_remake(void)
+{
+    printf("remake keys     ");
+    Config c;
+    config_init(&c);
+    ck(c.jump_height == -1 && c.fall_speed == -1 && c.jump_shoes == -1 && c.jump_couple == -1 && !c.upscale[0] && !c.hd[0],
+       "remake keys start unset");
+    ck(config_set(&c, "jump_height", "6") == 1 && c.jump_height == 6, "jump_height=6");
+    ck(config_set(&c, "jump_height", "65") == 0 && c.jump_height == 6, "jump_height refuses 65");
+    ck(config_set(&c, "jump_height", "-1") == 0 && c.jump_height == 6, "jump_height refuses a negative");
+    ck(config_set(&c, "fall_speed", "3") == 1 && c.fall_speed == 3, "fall_speed=3");
+    ck(config_set(&c, "fall_speed", "0") == 0 && c.fall_speed == 3, "fall_speed refuses 0");
+    ck(config_set(&c, "jump_shoes", "off") == 1 && c.jump_shoes == 0, "jump_shoes=off");
+    ck(config_set(&c, "jump_couple", "both") == 1 && c.jump_couple == 3, "jump_couple=both");
+    ck(config_set(&c, "jump_couple", "sideways") == 0 && c.jump_couple == 3, "jump_couple refuses an unknown word");
+    ck(config_set(&c, "upscale", "xbr2") == 1 && !strcmp(c.upscale, "xbr2"), "upscale=xbr2");
+    ck(config_set(&c, "hd", "/tmp/art") == 1 && !strcmp(c.hd, "/tmp/art"), "hd= path");
+    ck(config_set(&c, "mods", "/tmp/mods") == 1 && !strcmp(c.mods, "/tmp/mods"), "mods= path");
+    char buf[1024];
+    config_render(&c, buf, sizeof buf);
+    Config d;
+    config_init(&d);
+    config_parse(&d, buf);
+    ck(d.jump_height == 6 && d.fall_speed == 3 && d.jump_shoes == 0 && d.jump_couple == 3
+       && !strcmp(d.upscale, "xbr2") && !strcmp(d.hd, "/tmp/art") && !strcmp(d.mods, "/tmp/mods"),
+       "remake keys round-trip");
+    config_init(&d);
+    ck(config_parse(&d, "jump_height=2\nfall_speed=1\n") == 2 && d.jump_height == 2 && d.fall_speed == 1,
+       "the original numbers are expressible");
+}
+
 int main(void)
 {
     t_defaults();  printf("ok\n");
@@ -969,6 +1000,7 @@ int main(void)
     t_menu_split(); printf("ok\n");
     t_menu_remember(); printf("ok\n");
     t_menu_arm();  printf("ok\n");
+    t_remake();    printf("ok\n");
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

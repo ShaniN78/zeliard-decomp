@@ -17,7 +17,11 @@ CORE = sar.o gfx.o map.o physics.o render.o png.o enemy.o ai.o combat.o shots.o 
        text.o player.o shop.o status.o shell.o savestate.o nav.o playthrough.o opl2.o sn76496.o sndjr.o msd.o audio.o \
        config.o autoatk.o statekeys.o restore.o speed.o mapview.o smooth.o menu.o menufont.o legend.o prompt.o \
        gd.o cutscene.o tear.o \
-       video.o video_mcga.o video_cga.o video_ega.o video_hgc.o video_tandy.o video_gd.o
+       video.o video_mcga.o video_cga.o video_ega.o video_hgc.o video_tandy.o video_gd.o \
+       upscale.o hd.o
+# PNG replacement art inflates with miniz.  The sync objects already link it;
+# every other binary that pulls CORE needs the same .o exactly once.
+CORE += miniz.o
 # SDL-only objects: the display filters (#53) and the key/controller remapping
 # (#42 step 2), the display frame clock (#161).  The engine test binaries must stay SDL-free, so these are not
 # in CORE.
@@ -64,7 +68,7 @@ all: zeliard test_physics test_combat test_town test_boss test_shop test_status 
 # present.o is the SDL display-filter stage (#53).  It is *not* in CORE: the
 # engine test binaries must stay SDL-free, so only zeliard and test_present
 # link it.
-zeliard: main.o trace.o $(CORE) $(SDL_ONLY) $(SYNC_OBJ) syncdlg.o $(NET_OBJ)
+zeliard: main.o trace.o $(filter-out miniz.o,$(CORE)) $(SDL_ONLY) $(SYNC_OBJ) syncdlg.o $(NET_OBJ)
 	$(CC) -o $@ $^ $(LIBS) $(NET_LIBS)
 
 # Web build (packaging/web/build.sh: emmake make zeliard.js).  The link flags
@@ -85,7 +89,7 @@ WEB_LDFLAGS = -O2 -sUSE_SDL=2 $(WEB_ASYNC) -sASYNCIFY_STACK_SIZE=262144 -sSTACK_
               -sINVOKE_RUN=0 -sEXIT_RUNTIME=0 -sFORCE_FILESYSTEM=1 \
               -sEXPORTED_RUNTIME_METHODS=FS,callMain,IDBFS -sEXPORTED_FUNCTIONS=_main
 # the web build's network backend is fetch() (net_fetch.c, #55), never libcurl/the stub
-zeliard.js: main.o trace.o $(CORE) $(SDL_ONLY) $(SYNC_OBJ) syncdlg.o net_fetch.o
+zeliard.js: main.o trace.o $(filter-out miniz.o,$(CORE)) $(SDL_ONLY) $(SYNC_OBJ) syncdlg.o net_fetch.o
 	$(CC) -o $@ $^ $(LIBS) $(WEB_LDFLAGS)
 
 test_physics: test_physics.o $(CORE)

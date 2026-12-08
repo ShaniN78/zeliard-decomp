@@ -30,6 +30,7 @@ void config_init(Config *c)
     c->touch_size = c->touch_opacity = c->touch_haptics = c->touch_speed_strip = c->touch_height = -1;
     c->touch_pills = -1;
     c->sync = -1;
+    c->jump_height = c->fall_speed = c->jump_shoes = c->jump_couple = -1;
 }
 
 /* --------------------------------------------------------------- parsing */
@@ -98,6 +99,19 @@ int config_set(Config *c, const char *key, const char *val)
     if (!strcmp(key, "speed"))          { int v; if (!parse_int(val, &v) || v < 1 || v > 10) return 0; c->speed = v; return 1; }   /* FF33, as --speed (#145) */
     if (!strcmp(key, "video"))          { copy_str(c->video, sizeof c->video, val); return 1; }
     if (!strcmp(key, "filter"))         { copy_str(c->filter, sizeof c->filter, val); return 1; }
+    if (!strcmp(key, "upscale"))        { copy_str(c->upscale, sizeof c->upscale, val); return 1; }
+    if (!strcmp(key, "jump_height"))    { int v; if (!parse_int(val, &v) || v < 0 || v > 64) return 0; c->jump_height = v; return 1; }
+    if (!strcmp(key, "fall_speed"))     { int v; if (!parse_int(val, &v) || v < 1 || v > 8) return 0; c->fall_speed = v; return 1; }
+    if (!strcmp(key, "jump_shoes"))     { int v; if (!parse_bool(val, &v)) return 0; c->jump_shoes = v; return 1; }
+    if (!strcmp(key, "jump_couple"))    {
+        if (!strcmp(val, "off") || !strcmp(val, "none")) { c->jump_couple = 0; return 1; }
+        if (!strcmp(val, "conveyor")) { c->jump_couple = 1; return 1; }
+        if (!strcmp(val, "ice")) { c->jump_couple = 2; return 1; }
+        if (!strcmp(val, "both")) { c->jump_couple = 3; return 1; }
+        return 0;
+    }
+    if (!strcmp(key, "hd"))             { copy_str(c->hd, sizeof c->hd, val); return 1; }
+    if (!strcmp(key, "mods"))           { copy_str(c->mods, sizeof c->mods, val); return 1; }
     if (!strcmp(key, "aspect"))         { copy_str(c->aspect, sizeof c->aspect, val); return 1; }
     if (!strcmp(key, "music"))          { int v; if (!parse_bool(val, &v)) return 0; c->music = v; return 1; }
     if (!strcmp(key, "sfx"))            { int v; if (!parse_bool(val, &v)) return 0; c->sfx = v; return 1; }
@@ -177,6 +191,14 @@ void config_render(const Config *c, char *out, size_t n)
     if (c->speed >= 1)  EMIT("speed=%d\n", c->speed);
     if (c->video[0])    EMIT("video=%s\n", c->video);
     if (c->filter[0])   EMIT("filter=%s\n", c->filter);
+    if (c->upscale[0])  EMIT("upscale=%s\n", c->upscale);
+    if (c->jump_height >= 0) EMIT("jump_height=%d\n", c->jump_height);
+    if (c->fall_speed >= 1)  EMIT("fall_speed=%d\n", c->fall_speed);
+    if (c->jump_shoes >= 0)  EMIT("jump_shoes=%d\n", c->jump_shoes);
+    if (c->jump_couple >= 0) EMIT("jump_couple=%s\n",
+        c->jump_couple == 1 ? "conveyor" : c->jump_couple == 2 ? "ice" : c->jump_couple == 3 ? "both" : "off");
+    if (c->hd[0])       EMIT("hd=%s\n", c->hd);
+    if (c->mods[0])     EMIT("mods=%s\n", c->mods);
     if (c->aspect[0])   EMIT("aspect=%s\n", c->aspect);
     if (c->music >= 0)  EMIT("music=%d\n", c->music);
     if (c->sfx >= 0)    EMIT("sfx=%d\n", c->sfx);

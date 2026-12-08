@@ -28,6 +28,8 @@
 #include "statekeys.h"
 #include "playthrough.h"
 #include "present.h"
+#include "upscale.h"
+#include "hd.h"
 #include "smooth.h"
 #include "fclock.h"                     /* #161: the native builds' display frame clock */
 #include "mapview.h"
@@ -108,6 +110,12 @@ typedef struct {
     int      scale;
     int      square;                /* --aspect 1:1: present the framebuffer unscaled in shape */
     int      filter;                /* --filter: a FILTER_* value (#53) */
+    int      upscale;               /* UPSCALE_* ; presentation only */
+    int      jump_height;           /* -1 = original; else unshod rise cap */
+    int      fall_speed;            /* -1 = original; else rows per frame */
+    int      jump_shoes;            /* -1 / 1 = Feruza doubles the cap; 0 = absolute */
+    int      jump_couple;           /* -1 / 0 off, 1 conveyor, 2 ice, 3 both */
+    const char *hd_dir;             /* --hd, else the ini / hd/ / mods/ */
     int      quit;
     int      verbose;
     int      dump_audio;
@@ -1255,6 +1263,11 @@ static int fc_active(const App *a);
 #endif
 static void present_frame(App *a, int sw, int sh)
 {
+    /* tex_upload may have enlarged the picture (pixel upscaler or HD art).
+     * The texture size is the one present_out has to fit into the window. */
+#ifdef HAVE_SDL
+    if (a->tex_w > 0 && a->tex_h > 0) { sw = a->tex_w; sh = a->tex_h; }
+#endif
     a->pf_w = sw; a->pf_h = sh; a->pf_zoom = a->zoomable;
     if (turbo_skip(a)) return;               /* fast-forward: most pictures are never drawn */
     present_out(a, sw, sh, 1);
@@ -2531,11 +2544,30 @@ static const uint8_t *video_out(App *a, int *w, int *h)
     return rgb;
 }
 
+/* HD replacements and the pixel-art upscaler.  Both are presentation: the
+ * indexed framebuffer, and therefore make verify, is unchanged when neither
+ * is configured.  The returned buffer is owned by those modules. */
+static const uint8_t *finish_rgb(const App *a, const uint8_t *rgb, int *w, int *h)
+{
+    if (hd_active()) {
+        int ow = *w, oh = *h;
+        const uint8_t *p = hd_composite(rgb, *w, *h, &ow, &oh);
+        if (p) { rgb = p; *w = ow; *h = oh; }
+    }
+    if (a->upscale > UPSCALE_NONE) {
+        int ow = *w, oh = *h;
+        const uint8_t *p = upscale_apply(a->upscale, rgb, *w, *h, &ow, &oh);
+        if (p) { rgb = p; *w = ow; *h = oh; }
+    }
+    return rgb;
+}
+
 #ifdef HAVE_SDL
 /* Upload a picture of any size to the one streaming texture, re-creating it when the size changes
  * (only on entering or leaving a wide cavern frame). */
 static void tex_upload(App *a, const uint8_t *rgb, int w, int h)
 {
+    rgb = finish_rgb(a, rgb, &w, &h);
     if (!a->tex || a->tex_w != w || a->tex_h != h) {
         if (a->tex) SDL_DestroyTexture(a->tex);
         a->tex = SDL_CreateTexture(a->ren, SDL_PIXELFORMAT_RGB24, SDL_TEXTUREACCESS_STREAMING, w, h);
@@ -2550,11 +2582,12 @@ static void usage(void)
 {
     fprintf(stderr,
         "usage: zeliard [--dir GAMEDIR] [--map N] [--pos COL ROW] [--town N] [--headless]\n"
-        "               [--screenshot N out.png] [--script SCRIPT] [--scale N] [--aspect A] [--filter F] [--fullscreen] [--speed N]\n"
+        "               [--screenshot N out.png] [--script SCRIPT] [--scale N] [--aspect A] [--filter F] [--upscale U] [--fullscreen] [--speed N]\n"
+        "               [--jump-height N] [--fall-speed N] [--jump-couple off|conveyor|ice|both] [--hd DIR]\n"
         "               [--frames N] [--sound] [--verbose]\n"
         "               [--no-music] [--speaker | --tandy | --audio adlib|speaker|tandy] [--music N] [--dump-audio FILE.wav]\n"
-        "  --dir       directory holding ZELRES1-3.SAR (default: the folder the config\n"
-        "              remembered, else zeliard/, ../zeliard/, ./)\n"
+        "  --dir       directory holding ZELRES1-3.SAR (default: --dir, else $ZELIARD_DATA,\n"
+        "              else the folder the config remembered, else zeliard/, ../zeliard/, ./)\n"
         "  --map N     system map index (0 = MP10 .. 0x1E = MPA0; default 0)\n"
         "  --pos C R   hero top-left map cell (default: the MURALLA door in MP10, 61 7)\n"
         "  --town N    start in town N (0 cmap .. 9 esmp; 1 = Muralla) instead of a cavern\n"
@@ -2575,6 +2608,16 @@ static void usage(void)
         "              soft-scanlines, crt or crt-curved\n"
         "              (scanlines + aperture grille);\n"
         "              F3 or V cycles them (presentation only, the framebuffer is untouched)\n"
+        "  --upscale U pixel-art upscaler before the filter: none (default), scale2x, scale3x,\n"
+        "              hq2x, xbr2 or xbr4.  Game logic stays at the original rate.\n"
+        "  --jump-height N   rise cap in rows (0..64).  Default is the original 2, or 4 with\n"
+        "              Feruza shoes (shoes still double N unless jump_shoes=0).  Conveyor kick\n"
+        "              and the ice refill stay at the original cap unless --jump-couple.\n"
+        "  --fall-speed N    rows fallen per frame (1..8, default 1).  Air control stays once per frame.\n"
+        "  --jump-couple M   off (default) | conveyor | ice | both.  Lets the taller jump feed the\n"
+        "              conveyor kick (max_rise>>1) and/or the ice-slide refill.\n"
+        "  --hd DIR    folder of replacement PNGs (also hd/ and mods/ next to the working\n"
+        "              directory, and hd= / mods= in zeliard.ini).  See REMAKE.md.\n"
         "  --touch M   on-screen touch controls: auto (default: shown on the first touch,\n"
         "              hidden again by keyboard or controller use), on or off; size, opacity and\n"
         "              height are touch.size / touch.opacity / touch.height in zeliard.ini,\n"
@@ -2732,6 +2775,7 @@ static int script_next(App *a)
 /* the whole 320x200 screen of a cavern / town frame into a->fb */
 static void fb_fight(App *a, Game *g)
 {
+    hd_begin();
     if (g->status) memcpy(a->fb, status_framebuffer(g->status), FB_W * FB_H);
     else if (g->tear) memcpy(a->fb, tear_framebuffer(g->tear), FB_W * FB_H);
     else render_frame(a->fb, g, &a->sh.hero);
@@ -2741,6 +2785,7 @@ static void fb_fight(App *a, Game *g)
 }
 static void fb_town(App *a, Town *t)
 {
+    hd_begin();
     if (t->status) memcpy(a->fb, status_framebuffer(t->status), FB_W * FB_H);
     else if (t->shop) memcpy(a->fb, shop_framebuffer(t->shop), FB_W * FB_H);
     else town_render(a->fb, t);
@@ -2753,6 +2798,7 @@ static int fb_write_png(App *a, const char *path)
 {
     int vw, vh;
     const uint8_t *rgb = video_out(a, &vw, &vh);
+    rgb = finish_rgb(a, rgb, &vw, &vh);
     if (png_write_rgb(path, rgb, vw, vh)) { fprintf(stderr, "cannot write %s\n", path); return -1; }
     return 0;
 }
@@ -3276,6 +3322,7 @@ static void cutscene_present(Cutscene *c)
 {
     App *a = c->user;
     YIELD_TEST(a);
+    hd_begin();          /* a cutscene picture is not the cavern's blit list */
     static uint8_t rgb[VIDEO_MAX_W * VIDEO_MAX_H * 3];
     int vw, vh;
     cutscene_size(c, &vw, &vh);
@@ -3283,7 +3330,9 @@ static void cutscene_present(Cutscene *c)
     a->restore_req = 0; a->speed_req = 0;   /* no F7 / F9 in a cutscene */
     if (a->shot_path && c->frames == a->shot_frame) {
         cutscene_to_rgb(c, rgb);
-        if (png_write_rgb(a->shot_path, rgb, vw, vh)) fprintf(stderr, "cannot write %s\n", a->shot_path);
+        int sw = vw, sh = vh;
+        const uint8_t *shot = finish_rgb(a, rgb, &sw, &sh);
+        if (png_write_rgb(a->shot_path, shot, sw, sh)) fprintf(stderr, "cannot write %s\n", a->shot_path);
         else fprintf(stderr, "wrote %s (cutscene act %d, frame %u, beat %d)\n",
                      a->shot_path, c->act, c->frames, c->beat);
     }
@@ -3665,7 +3714,7 @@ static void split_out(App *a, const uint8_t *full, int w, int h, int have_bg, co
          * the texture and frame_wait_to puts it up once a refresh has passed since the last one, so vsync never
          * holds the printer back and the last glyphs of a page are up within a refresh */
         tex_upload(a, full, w, h);
-        a->pf_w = w; a->pf_h = h; a->pf_zoom = 1;
+        a->pf_w = a->tex_w; a->pf_h = a->tex_h; a->pf_zoom = 1;
         a->force_draw = 0;
         a->pic_pend = 1;
     } else {
@@ -4122,6 +4171,12 @@ static void config_capture(Config *c, const App *a, const char *dir, int backend
     c->speed = a->speed;                /* #145: F9, the menu's Speed row and the touch strip's - / + */
     snprintf(c->video, sizeof c->video, "%s", video_mode_name(a->video_next >= 0 ? a->video_next : a->video));   /* #139: a menu pick is for the next start */
     snprintf(c->filter, sizeof c->filter, "%s", present_filter_name(a->filter));
+    snprintf(c->upscale, sizeof c->upscale, "%s", a->upscale > UPSCALE_NONE ? upscale_name(a->upscale) : "");
+    c->jump_height = a->jump_height;
+    c->fall_speed = a->fall_speed;
+    c->jump_shoes = a->jump_shoes;
+    c->jump_couple = a->jump_couple;
+    if (a->hd_dir) snprintf(c->hd, sizeof c->hd, "%s", a->hd_dir);
     snprintf(c->aspect, sizeof c->aspect, "%s", a->square ? "1:1" : "4:3");
     c->music = music_on; c->sfx = sfx_on;
     c->speaker = backend == AUDIO_SPEAKER ? 1 : 0;
@@ -4161,7 +4216,7 @@ static void no_game_files(const char *cfgpath, const char *datadir, int headless
         "original files (ZELRES1.SAR, ZELRES2.SAR, ZELRES3.SAR, GAME.BIN, ...)\n"
         "in one of these folders:\n"
         "    zeliard/    ../zeliard/    ./\n"
-        "or, for an installed copy, the per-user folder\n    %s\n"
+        "or point at them with $ZELIARD_DATA or --dir, or, for an installed copy, the per-user folder\n    %s\n"
         "or start it with  --dir /path/to/the/files\n\n"
         "The folder that works is remembered in:\n    %s", datadir[0] ? datadir : "(SDL_GetPrefPath)/game", cfgpath);
 #ifdef __ANDROID__
@@ -4187,6 +4242,7 @@ static void no_game_files(const char *cfgpath, const char *datadir, int headless
 int main(int argc, char **argv)
 {
     static App a; memset(&a, 0, sizeof a);
+    a.jump_height = a.fall_speed = a.jump_shoes = a.jump_couple = -1;
     a.frame_ms = FRAME_MS_DEFAULT; a.speed = SPEED_DEFAULT; a.scale = 3; a.video = VID_MCGA; a.ring_dbg = -1;
     a.video_next = a.audio_next = -1;
     a.legend_hide = 1;                          /* #149: the legend keeps what is not reached yet hidden */
@@ -4232,7 +4288,7 @@ int main(int argc, char **argv)
      * only the rest (a flag always wins). */
     int have_scale = 0, have_fullscreen = 0, have_zoom = 0, have_smooth = 0, have_wide = 0, have_video = 0, have_filter = 0,
         have_aspect = 0, have_music = 0, have_speaker = 0, have_split = 0, have_lock = 0, have_fix_feather = 0, have_fast_talk = 0,
-        have_speed = 0, have_modern = 0, have_mctl = 0;
+        have_speed = 0, have_modern = 0, have_mctl = 0, have_upscale = 0, have_jump = 0, have_fall = 0, have_couple = 0, have_shoes = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--dir") && i + 1 < argc) dir = argv[++i];
         else if (!strcmp(argv[i], "--map") && i + 1 < argc) { map_idx = (int)strtol(argv[++i], NULL, 0); explicit_start = 1; }
@@ -4247,6 +4303,32 @@ int main(int argc, char **argv)
             if (a.filter < 0) { fprintf(stderr, "--filter: expected integer, sharp, smooth, scanlines, soft-scanlines, crt or crt-curved\n"); return 2; }
             have_filter = 1;
         }
+        else if (!strcmp(argv[i], "--upscale") && i + 1 < argc) {
+            a.upscale = upscale_by_name(argv[++i]);
+            if (a.upscale < 0) { fprintf(stderr, "--upscale: expected none, scale2x, scale3x, hq2x, xbr2 or xbr4\n"); return 2; }
+            have_upscale = 1;
+        }
+        else if (!strcmp(argv[i], "--jump-height") && i + 1 < argc) {
+            a.jump_height = atoi(argv[++i]);
+            if (a.jump_height < 0 || a.jump_height > 64) { fprintf(stderr, "--jump-height: 0..64\n"); return 2; }
+            have_jump = 1;
+        }
+        else if (!strcmp(argv[i], "--fall-speed") && i + 1 < argc) {
+            a.fall_speed = atoi(argv[++i]);
+            if (a.fall_speed < 1 || a.fall_speed > 8) { fprintf(stderr, "--fall-speed: 1..8\n"); return 2; }
+            have_fall = 1;
+        }
+        else if (!strcmp(argv[i], "--jump-couple") && i + 1 < argc) {
+            const char *m = argv[++i];
+            if (!strcmp(m, "off") || !strcmp(m, "none")) a.jump_couple = 0;
+            else if (!strcmp(m, "conveyor")) a.jump_couple = 1;
+            else if (!strcmp(m, "ice")) a.jump_couple = 2;
+            else if (!strcmp(m, "both")) a.jump_couple = 3;
+            else { fprintf(stderr, "--jump-couple: off, conveyor, ice or both\n"); return 2; }
+            have_couple = 1;
+        }
+        else if (!strcmp(argv[i], "--no-jump-shoes")) { a.jump_shoes = 0; have_shoes = 1; }
+        else if (!strcmp(argv[i], "--hd") && i + 1 < argc) a.hd_dir = argv[++i];
         else if (!strcmp(argv[i], "--touch") && i + 1 < argc) {
             touch_mode = touch_mode_by_name(argv[++i]);
             if (touch_mode < 0) { fprintf(stderr, "--touch: expected on, off or auto\n"); return 2; }
@@ -4426,6 +4508,12 @@ int main(int argc, char **argv)
         }
         if (!have_video && cfg.video[0])   { int m = video_mode_by_name(cfg.video); if (m >= 0) a.video = m; }
         if (!have_filter && cfg.filter[0]) { int f = present_filter_by_name(cfg.filter); if (f >= 0) a.filter = f; }
+        if (!have_upscale && cfg.upscale[0]) { int u = upscale_by_name(cfg.upscale); if (u >= 0) a.upscale = u; }
+        if (!have_jump && cfg.jump_height >= 0) a.jump_height = cfg.jump_height;
+        if (!have_fall && cfg.fall_speed >= 1) a.fall_speed = cfg.fall_speed;
+        if (!have_shoes && cfg.jump_shoes >= 0) a.jump_shoes = cfg.jump_shoes;
+        if (!have_couple && cfg.jump_couple >= 0) a.jump_couple = cfg.jump_couple;
+        if (!a.hd_dir && cfg.hd[0]) a.hd_dir = cfg.hd;
         if (!have_aspect && cfg.aspect[0]) a.square = !strcmp(cfg.aspect, "1:1") || !strcmp(cfg.aspect, "square");
         if (!have_music && cfg.music >= 0) music_on = cfg.music;
         if (cfg.sfx >= 0) sfx_on = cfg.sfx;
@@ -4590,6 +4678,37 @@ int main(int argc, char **argv)
         if (synclife_begin(&g_sl, sl_want, &cfg, cfgpath, gdir, sl_run) != SL_OFF) player_usr_saved_hook = on_usr_saved;
     }
     if (shell_init(sh, gdir, map_idx)) return 1;
+    game_set_tuning(&sh->g, a.jump_height, a.fall_speed < 0 ? 1 : a.fall_speed,
+                    a.jump_shoes != 0, a.jump_couple < 0 ? 0 : a.jump_couple);
+    if (a.jump_height >= 0 || a.fall_speed > 1 || a.jump_shoes == 0 || a.jump_couple > 0) {
+        const char *couple = "off";
+        if (a.jump_couple == 1) couple = "conveyor";
+        else if (a.jump_couple == 2) couple = "ice";
+        else if (a.jump_couple == 3) couple = "both";
+        if (a.jump_height >= 0)
+            fprintf(stderr, "[tune] jump_height=%d fall_speed=%d shoes=%s couple=%s\n",
+                    a.jump_height, a.fall_speed < 1 ? 1 : a.fall_speed,
+                    a.jump_shoes == 0 ? "off" : "on", couple);
+        else
+            fprintf(stderr, "[tune] jump_height=original fall_speed=%d shoes=%s couple=%s\n",
+                    a.fall_speed < 1 ? 1 : a.fall_speed, a.jump_shoes == 0 ? "off" : "on", couple);
+    }
+    hd_reset();
+    if (a.hd_dir) hd_load(a.hd_dir);
+    if (!a.headless && cfg.mods[0]) hd_load(cfg.mods);
+    {
+        char beside[CONFIG_PATH_MAX];
+        snprintf(beside, sizeof beside, "%s/hd", gdir); hd_load(beside);
+        snprintf(beside, sizeof beside, "%s/mods", gdir); hd_load(beside);
+    }
+    hd_load("hd");
+    hd_load("mods");
+    if (a.upscale > UPSCALE_NONE)
+        fprintf(stderr, "[video] upscale: %s\n", upscale_name(a.upscale));
+    if (a.video == VID_MCGA)
+        fprintf(stderr, "[video] MCGA 320x200. Gameplay art uses 64 colours (PC-88 pixel pairs in the VGA DAC); that is the richest original cavern and town picture. EGA is 16 colours at 640x200.\n");
+    else
+        fprintf(stderr, "[video] %s (%s)\n", video_mode_name(a.video), video_mode_cfg(a.video));
     Game *g = &sh->g;
     if (a.trace_f) g->harness_rng = 1;                                  /* HARNESS §3: no +20 stir */
     g->fix_feather = (uint8_t)a.fix_feather;                            /* #150: off unless --fix-feather (or fix_feather=1 when not headless) */

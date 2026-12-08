@@ -4,7 +4,27 @@
 #include "text.h"
 #include "enemy.h"
 #include "smooth.h"
+#include "hd.h"
 #include <string.h>
+
+/* Record a blit for the HD replacement pass.  No-op unless a PNG was loaded. */
+static void note_tile(const Game *g, int cell, int x, int y, const Cell8 *c, int trans)
+{
+    if (!hd_active() || !g->tiles) return;
+    if (!trans) { hd_note(HD_TILE, g->tiles->mpp_index, cell, x, y, 8, 8, NULL); return; }
+    uint8_t m[64];
+    for (int r = 0; r < 8; r++)
+        for (int k = 0; k < 8; k++) m[r * 8 + k] = c->px[r][k] != 0;
+    hd_note(HD_TILE, g->tiles->mpp_index, cell, x, y, 8, 8, m);
+}
+static void note_mask(int kind, int a, int b, int x, int y, const uint8_t mask[8][8])
+{
+    if (!hd_active()) return;
+    uint8_t m[64];
+    for (int r = 0; r < 8; r++)
+        for (int k = 0; k < 8; k++) m[r * 8 + k] = mask[r][k] != 0;
+    hd_note(kind, a, b, x, y, 8, 8, m);
+}
 
 /* Smooth scrolling (#127): NULL on the engine's own path */
 static const SmoothOfs *s_sm;
@@ -96,7 +116,9 @@ static void draw_hero_frame(uint8_t *fb, const HeroGfx *h, const uint8_t *pal16,
         int cell = h->frame[fr][i];                     /* 3CDD/3CE0: 0 = empty slot */
         if (!cell || cell >= h->ncells) continue;
         int slot = slot0 + i;
-        blit2r(fb, &h->cell[cell], pal16, hx + (slot % 3) * 8, hy + (slot / 3) * 8);
+        int cx = hx + (slot % 3) * 8, cy = hy + (slot / 3) * 8;
+        blit2r(fb, &h->cell[cell], pal16, cx, cy);
+        note_mask(HD_HERO, 0, cell, cx, cy, h->cell[cell].mask);
     }
 }
 
@@ -388,8 +410,10 @@ static void draw_enemies(uint8_t *fb, const Game *g)
             if (!cell || cell >= g->egfx->ncells) continue;
             int cx = sc + (k & 1), cy = sr + (k >> 1);
             if (cx < -1 || cx > cols) continue;
-            blit2r(fb, &g->egfx->cell[cell], PAL2BPP[pal], v_x + cx * 8 + (s_sm ? s_sm->ox[i] : 0),
-                   VY(cy) + (s_sm ? s_sm->oy[i] : 0));
+            int px = v_x + cx * 8 + (s_sm ? s_sm->ox[i] : 0);
+            int py = VY(cy) + (s_sm ? s_sm->oy[i] : 0);
+            blit2r(fb, &g->egfx->cell[cell], PAL2BPP[pal], px, py);
+            note_mask(HD_ENEMY, g->enp_bank, cell, px, py, g->egfx->cell[cell].mask);
         }
     }
 }
@@ -413,8 +437,10 @@ static void draw_shots(uint8_t *fb, const Game *g)
         if (sr >= SCREEN_ROWS + v_rb) continue;
         uint8_t cell = shot_draw_cell(s);
         if (!cell || !g->tiles->present[cell]) continue;
-        blit8t(fb, &g->tiles->cell[cell], v_x + sc * 8 + (s_sm ? s_sm->sx[i] : 0),
-               VY(sr) + (s_sm ? s_sm->sy[i] : 0));
+        int px = v_x + sc * 8 + (s_sm ? s_sm->sx[i] : 0);
+        int py = VY(sr) + (s_sm ? s_sm->sy[i] : 0);
+        blit8t(fb, &g->tiles->cell[cell], px, py);
+        note_tile(g, cell, px, py, &g->tiles->cell[cell], 1);
     }
 }
 
@@ -454,6 +480,7 @@ static void draw_shots_mid(uint8_t *fb, const Game *g)
         uint8_t cell = g->shot_pic[i].cell;
         if (!cell || !g->tiles->present[cell]) continue;
         blit8t(fb, &g->tiles->cell[cell], VX(sc - v_e), VY(sr));     /* shot_pic is in the sim's screen cells (ring col - 4) */
+        note_tile(g, cell, VX(sc - v_e), VY(sr), &g->tiles->cell[cell], 1);
     }
 }
 
@@ -476,8 +503,10 @@ static void draw_magic(uint8_t *fb, const Game *g)
                      : (cx < 0 || cx >= V_COLS || cy < -v_rt || cy >= SCREEN_ROWS + v_rb)) continue;
             uint8_t cell = cells[k];
             if (!cell || !g->tiles->present[cell]) continue;
-            blit8t(fb, &g->tiles->cell[cell], v_x + cx * 8 + (s_sm ? s_sm->mx[i] : 0),
-                   VY(cy) + (s_sm ? s_sm->my[i] : 0));
+            int px = v_x + cx * 8 + (s_sm ? s_sm->mx[i] : 0);
+            int py = VY(cy) + (s_sm ? s_sm->my[i] : 0);
+            blit8t(fb, &g->tiles->cell[cell], px, py);
+            note_tile(g, cell, px, py, &g->tiles->cell[cell], 1);
         }
     }
 }
@@ -558,6 +587,8 @@ static void draw_message_box(uint8_t *fb, const Game *g)
     if (wide)
         for (int r = 0; r < bh; r++)
             memcpy(fb + (byv + r) * v_w + bx, d + (by + r) * FB_W + bx0, bw);
+    /* Drawn over the sprites.  Claim the rectangle so an HD sprite cannot cover the text. */
+    hd_note(0, 0, 0, bx, byv, bw, bh, NULL);
 }
 
 /* gfmcga 4192 (the fade-in redraw, [4FFF] counting 8 -> 1; boss maps, 625B / 7395): pass `c` redraws, in every
@@ -737,7 +768,9 @@ static void draw_scenery_fixtures(uint8_t *fb, const Game *g, int wx, int wy)
             if (sc < -v_lo || sc >= SCREEN_COLS + v_hi) continue;
             uint8_t v = (uint8_t)(f->cell + k);
             if (!g->tiles->present[v]) continue;
-            blit8(fb, &g->tiles->cell[v], VX(sc) + wx, VY(sr) + wy);
+            int tx = VX(sc) + wx, ty = VY(sr) + wy;
+            blit8(fb, &g->tiles->cell[v], tx, ty);
+            note_tile(g, v, tx, ty, &g->tiles->cell[v], 0);
         }
     }
 }
@@ -745,6 +778,8 @@ static void draw_scenery_fixtures(uint8_t *fb, const Game *g, int wx, int wy)
 static void render_frame_impl(uint8_t *fb, const Game *g, const HeroGfx *h)
 {
     v_e = ring_extra(g);
+    hd_begin();
+    hd_note(HD_SCREEN, 0, 0, 0, 0, v_w, v_h, NULL);
     /* mole.bin's furniture is painted once at boot and never redrawn (gfx.h);
      * the original's VGA keeps it, so a draw on it (select.bin's stray magic
      * name, #103) survives into later frames.  The port keeps it in the
@@ -773,6 +808,7 @@ static void render_frame_impl(uint8_t *fb, const Game *g, const HeroGfx *h)
             for (int y = 0; y < MOUTH_H; y++)
                 for (int x = 0; x < MOUTH_W; x++)
                     fb[(PF_Y + y) * FB_W + PF_X + x] = gfx_mouth_remap(var, g->mouth->px[y * MOUTH_W + x]);
+            hd_note(HD_MOUTH, 0, 0, PF_X, PF_Y, MOUTH_W, MOUTH_H, NULL);
         }
         int left = (g->hero_flags & FACE_LEFT) != 0;
         int step = g->walk_in_dir, k = 0x1A - g->walk_in;
@@ -792,10 +828,11 @@ static void render_frame_impl(uint8_t *fb, const Game *g, const HeroGfx *h)
         /* 60BC draws the card, then six {wait, clear, wait, draw} pairs, so
          * the twelve half-flashes start with the card up. */
         if (!(g->encounter_frames & 1)) {
-            if (g->encnt && g->encnt->loaded)
+            if (g->encnt && g->encnt->loaded) {
                 for (int y = 0; y < ENCNT_H; y++)
                     memcpy(fb + (40 + y) * FB_W + 48, g->encnt->px + y * ENCNT_W, ENCNT_W);
-            else render_window(fb, 48, 40, 224, 40, 1);
+                hd_note(HD_ENCNT, 0, 0, 48, 40, ENCNT_W, ENCNT_H, NULL);
+            } else render_window(fb, 48, 40, 224, 40, 1);
         }
         if (h) draw_hero(fb, g, h);                     /* the hero stands under the card (oracle side pictures w60EF / w6108, #119) */
         return;
@@ -848,7 +885,9 @@ static void render_frame_impl(uint8_t *fb, const Game *g, const HeroGfx *h)
                 int fi = fix_at[rp] - 1;
                 if (fi >= 0 && v == g->fix[fi].cell + ((rp % ring_w(g)) - smooth_fixture_rcol(g->fix[fi].col, g->scroll_col, g->map->width, ring_w(g)))) continue;
             }
-            blit8(fb, &g->tiles->cell[v], VX(sc) + wx, VY(sr) + wy);
+            int tx = VX(sc) + wx, ty = VY(sr) + wy;
+            blit8(fb, &g->tiles->cell[v], tx, ty);
+            note_tile(g, v, tx, ty, &g->tiles->cell[v], 0);
         }
     }
     draw_scenery_fixtures(fb, g, wx, wy);
@@ -864,7 +903,9 @@ static void render_frame_impl(uint8_t *fb, const Game *g, const HeroGfx *h)
             if (v & 0x80) { int oi = v & 0x7F; v = oi < g->nobj ? g->under_sprite[oi] : 0; }
             int scc = rc + k - RC0;
             if (scc < -v_lo - 1 || scc > SCREEN_COLS + v_hi || v != f->cell + k || !g->tiles->present[v]) continue;
-            blit8(fb, &g->tiles->cell[v], VX(scc) + s_sm->kx[i], VY(sr) + s_sm->ky[i]);
+            int tx = VX(scc) + s_sm->kx[i], ty = VY(sr) + s_sm->ky[i];
+            blit8(fb, &g->tiles->cell[v], tx, ty);
+            note_tile(g, v, tx, ty, &g->tiles->cell[v], 0);
         }
     }
     /* fight.bin's frame order: the hero (gfmcga 39B9/40F0) is drawn at 70D4,

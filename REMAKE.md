@@ -1,0 +1,224 @@
+# Zeliard remake notes
+
+This tree is a fork of [awkto/zeliard-decomp](https://github.com/awkto/zeliard-decomp)
+(MIT). The engine, the SDL2 port, and the file formats are that project. This
+document is the extra layer on top: where the original data lives, the
+`zeliard.ini` keys added for a remake, and how replacement art is loaded.
+
+The original game is copyright Game Arts / Sierra On-Line. It is not in this
+repository. The port reads a copy you supply.
+
+## Build
+
+The port is C11. SDL2 is optional: without the headers the same binary still
+runs headless (`--screenshot`, `--script`).
+
+```sh
+sudo apt install build-essential libsdl2-dev python3-pil
+cd port
+make
+make test          # the engine suite; needs zeliard/ for the full counts
+```
+
+`make` produces `port/zeliard`.
+
+## Pointing it at the original data
+
+The game folder is the directory that contains `ZELRES1.SAR`, `ZELRES2.SAR` and
+`ZELRES3.SAR` (any mix of upper and lower case). This copy's loader is
+`ZELIAD.EXE` (the DOS 8.3 name) and its banner is **Version 1.208**, which is
+the version the decompilation describes. `RESOURCE.CFG` in the copy used here
+selects `videoDrv:MCGA`.
+
+Search order:
+
+1. `--dir PATH`
+2. `$ZELIARD_DATA`
+3. `dir=` in `zeliard.ini`
+4. `zeliard/`, `../zeliard/`, `./`
+
+```sh
+export ZELIARD_DATA=/path/to/the/files
+port/zeliard --no-intro
+# or
+port/zeliard --dir /path/to/the/files --no-intro
+```
+
+Keep that folder outside git. `.gitignore` already ignores `/zeliard/`,
+`/data/`, `/extracted/` and `/hd-export/`.
+
+Unpack the archives locally (still not committed) with:
+
+```sh
+python3 tools/sarex.py extracted
+python3 tools/sardec.py extracted
+```
+
+`sarex.py` accepts `zelres1.sar` or `ZELRES1.SAR` and writes
+`extracted/ZELRES1/`.
+
+## Video mode
+
+The port's default driver is **MCGA**, 320×200. That is the richest original
+gameplay picture. The cells are PC-88 pixel pairs, so the VGA DAC is filled
+with **64 colours**, not 256. EGA is 640×200 and 16 colours; CGA, Tandy and
+Hercules are the other original drivers (`--video mcga|cga|cga2|ega|hgc|tandy`).
+
+Intro and ending art (`gd*.bin`) does use a 256-entry blend palette. That path
+is unchanged.
+
+A window is resizable and can be fullscreen (`fullscreen=1` or F11). The
+picture keeps the driver's monitor aspect (4:3 unless `aspect=1:1`). `scale=`
+is the initial window multiplier. `filter=` is how that picture is sampled
+into the window:
+
+| `filter` | what you get |
+|---|---|
+| `integer` | largest whole-pixel multiple that fits |
+| `sharp` | integer pre-scale, then linear (the default) |
+| `smooth` | linear only |
+| `scanlines`, `soft-scanlines` | those, plus scanline bands |
+| `crt`, `crt-curved` | bands, an aperture grille, and (curved) a barrel warp |
+
+F3 / V cycles the filters. Game logic is not tied to the display refresh. The
+existing `smooth=` settings interpolate the camera between logic frames; the
+simulation itself stays on the original frame (`speed=`, default digit 6 in a
+window).
+
+`upscale=` runs first, on the RGB picture, and does not change the simulation:
+
+| `upscale` | scale |
+|---|---|
+| `none` | off (the default; byte-identical to the previous port) |
+| `scale2x`, `scale3x` | AdvMAME Scale2x / Scale3x |
+| `hq2x` | an HQ2x-style 2× blend (exact RGB match, 3:1 mixes) |
+| `xbr2`, `xbr4` | an xBR-style diagonal rule, once or twice |
+
+Combine them: `upscale=xbr2` and `filter=crt` is a filtered picture with
+scanlines. `filter=sharp` or `smooth` fills the window; `filter=integer` snaps
+to whole upscaled pixels and letterboxes when the window is not a multiple of
+that larger grid.
+
+Headless screenshots honour `--upscale` and `--hd`. `make verify` does not set
+either, and the indexed framebuffer it diffs is not filtered.
+
+## Gameplay config
+
+`zeliard.ini` is the port's existing settings file
+(`$XDG_CONFIG_HOME/zeliard/zeliard.ini`, else `~/.config/zeliard/zeliard.ini`).
+Command-line flags override it. A missing key means "the original game".
+A headless run (`--screenshot`, `--script`, `make verify`) does not apply the
+ini's video or gameplay keys, so a saved `jump_height` cannot move the
+harness. Pass `--jump-height` and `--upscale` on the command line there.
+
+The jump is not a velocity arc. While Up is held the hero rises one row per
+logic frame, up to `max_rise` rows: **2**, or **4** with the Feruza shoes.
+Releasing Up, or hitting that cap, or a solid cell above the head, starts the
+fall. The fall is one row per frame. The same cap is what the original copies
+into the conveyor kick (`max_rise >> 1`) and what limits how far a jump
+refills the ice-slide timer.
+
+| key | meaning |
+|---|---|
+| `jump_height` | unshod rise cap, 0..64. Unset = 2. Feruza shoes double it (still capped at 64) unless `jump_shoes=0`. |
+| `jump_shoes` | `1` (default) shoes double `jump_height`. `0` the cap is absolute. |
+| `fall_speed` | rows dropped per logic frame, 1..8. Unset = 1. Horizontal air control still happens once per frame. Knockback is still one row. |
+| `jump_couple` | `off` (default), `conveyor`, `ice`, or `both`. |
+| `upscale` | see above |
+| `hd`, `mods` | folders of replacement PNGs |
+| `dir` | game folder, remembered from `--dir` |
+| `filter`, `scale`, `fullscreen`, `aspect`, `video` | the port's existing video keys |
+
+`jump_couple=off` is the important default. A taller jump then uses your cap
+for the rise only. The conveyor kick stays 1 row (2 with the Feruza shoes) and
+the ice refill stays the length of a 2-row (or 4-row) jump. Set `conveyor`,
+`ice`, or `both` when you want those systems to follow the new cap.
+
+The same values are `--jump-height`, `--fall-speed`, `--jump-couple` and
+`--no-jump-shoes`.
+
+### What the jump tests showed
+
+Synthetic maps, same physics the game runs:
+
+- Caps 1 through 8 rise that many rows, then fall. The unset cap is still 2, and the Feruza shoes still make it 4. With `jump_height=3` the shoes reach 6; `jump_shoes=0` keeps it at 3.
+- A solid cell above the head still stops the rise. An 8-row cap under a low ceiling climbs one row and turns around.
+- From the usual screen row the camera follows the hero until screen row 6, then the map scrolls. An 8-row jump from row 10 lands the hero on map row 2 with the sprite pinned at screen row 6.
+- The map is a **64-row cylinder**. `jump_height=40` does not fall out of the world: open air above the usual floor is only rows 0..12, and row 63 on the other side is solid, so the rise stops at row 0.
+- On a rightward conveyor, `jump_height=8` with `jump_couple=off` still stores a kick of 1. With `jump_couple=conveyor` the kick is 4 (`8 >> 1`).
+- On cavern-4 ice, the same tall jump refills the slide timer to 3 when decoupled (the vanilla 2-row jump plus its stop frame) and to 9 when `jump_couple=ice`.
+- `fall_speed=2` drops two rows on the first falling frame after a hop, and stops on the floor instead of passing through it. Values above 8 are clamped to 8. `fall_rows` is a byte, so a fall that somehow exceeded 255 rows would wrap the crouch-on-landing test; a 64-row map does not do that.
+- Very large caps are accepted up to 64. Past the open air they simply bump the ceiling. They do not change doors, ladders, or the frame rate.
+
+## Replacement art
+
+At startup the port looks for PNGs in:
+
+- `--hd DIR`
+- `hd=` and `mods=` in the ini
+- `<game folder>/hd` and `<game folder>/mods`
+- `./hd` and `./mods`
+
+A folder that is missing is ignored. With no PNGs the renderer is untouched.
+`make verify` runs from `port/` and does not set `--hd`, so it stays on the
+original cells.
+
+Export the original cells (locally) so an artist or an upscaler has a starting
+point and the right names:
+
+```sh
+python3 tools/export_hd.py "$ZELIARD_DATA" ./hd-export
+```
+
+Then copy the cells you want to redraw into `hd/` and replace the pixels. Any
+multiple of the original size works (16×16, 32×32, …). The picture is scaled
+by the largest multiple found, up to 6, and each replacement is sampled into
+that grid. Colour 0 on a sprite stays transparent; draw real transparency in
+the PNG if you need a different outline.
+
+| file | what it replaces |
+|---|---|
+| `tiles/mpp1/cell_01.png` … `mpp9`, `mppa`, `mppb` | that cavern bank's cell. `mpp1` is tileset 0; `mppa` and `mppb` are the last two |
+| `tiles/dchr/cell_40.png` | the shared decoration cells (index 0x40 and up) |
+| `hero/cell_0a.png` | one fman.grp cell. The original recolours these per frame; a PNG is the final colour |
+| `enemy/bank00/cell_03.png` | enemy bank 0 is ENP1, then the boss banks alternate the way `port/gfx.c` lists them (`ENP_RES`) |
+| `town/tiles/0/cell_01.png` | 0 cpat, 1 mpat, 2 dpat |
+| `town/npc/0/cell_01.png` | 0 mman, 1 cman |
+| `town/hero/cell_01.png` | tman.grp |
+| `screen/frame.png` | the stone frame and HUD furniture, ideally 320×200 with a **transparent playfield** |
+| `mouth/roka.png` | the cave-mouth backdrop (224×144) |
+| `ui/encounter.png` | the boss "!" card |
+
+Cells are drawn in the original order. A sprite in front of a replaced tile
+keeps the pixels it actually drew, so the tile does not paint over it. The
+message box claims its rectangle for the same reason. The indexed framebuffer
+used by the simulation is not modified; the replacement is applied when the
+frame is presented.
+
+`docs/remake/` holds before/after pictures of a **synthetic** scene (not game
+art) through Scale2x, HQ2x, xBR, the CRT mask, and a hand-drawn stand-in for
+one sprite. Regenerate them with:
+
+```sh
+cc -std=c11 -O2 -DHAVE_SDL -I/usr/include/SDL2 -o /tmp/demo_filters \
+  port/demo_filters.c port/upscale.c port/png.c port/present.c -lSDL2 -lm
+/tmp/demo_filters docs/remake
+```
+
+## Next phase: sound
+
+The port already plays the original scores: an OPL2 core for the AdLib
+drivers, a PC-speaker arrangement, and an SN76496 model for Tandy, selected
+with `audio=` (`adlib`, `speaker`, `tandy`). `tools/msd2mid.py` writes MIDI
+from the same scores.
+
+A sound replacement that does not touch gameplay would:
+
+1. Keep the music driver's event clock (the 236.7 Hz tick, a frame = 4×speed ticks).
+2. Add a sample backend beside the OPL2 one: map each `FF75` effect id in the `SND*` drivers to a WAV, and play it from the same trigger the OPL2 voice uses today (`port/audio.c`).
+3. Play the converted MIDI through a SoundFont, or authored OGG loops, started and stopped by the same cues that call `audio_music` now (town entry, cavern entry, boss, tear, ending). The MIDI files are a guide for the arrangement, not a file to ship.
+4. Put the samples in something like `mods/sfx/00.wav` with the same "missing file means the original" rule as the PNGs, and a `sfx_pack=` ini key. Default remains the OPL2 (or speaker, or Tandy) driver.
+
+That keeps the original timing and the option to hear the original chips, and
+lets a later change swap in recorded effects and a modern score without
+another pass over the physics.

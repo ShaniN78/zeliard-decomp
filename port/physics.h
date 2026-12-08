@@ -369,6 +369,16 @@ struct Game {
      * and a lone UP only enters doors, climbs ladders and rides elevators (see hero_input). */
     uint8_t  modern_jump;
     uint8_t  jump;                  /* ...the JUMP input, a level like dirs (read only under modern_jump) */
+    /* Remake tuning (game_set_tuning).  All zero — what game_init's memset leaves —
+     * is the original: max_rise 2, or 4 with Feruza shoes, one row of fall, and
+     * conveyor kick / the ice refill taken from that same cap. */
+    uint8_t  tune_on;
+    uint8_t  tune_jump;             /* tune_rows is the unshod rise cap */
+    uint8_t  tune_rows;             /* 0..64 */
+    uint8_t  tune_no_shoes;         /* Feruza shoes do not change the cap */
+    uint8_t  tune_fall;             /* 0/1 = one row per frame; else that many (max 8) */
+    uint8_t  tune_couple;           /* bit0 conveyor kick uses the configured cap; bit1 ice refill counts every rise frame */
+    uint8_t  enp_bank;              /* enemy sprite bank index (HD override key) */
     unsigned frame_no;              /* rendered frames */
     unsigned hazard_frames;         /* frames spent on hazard tiles (damage is stubbed) */
     PresentFn present;
@@ -385,6 +395,12 @@ struct Game {
 };
 
 void game_init(Game *g, const Map *m, const Tileset *t);
+/* Port tuning.  jump_rows < 0 keeps the original cap (2, or 4 with Feruza shoes).
+ * Otherwise that many rows, doubled with the shoes when shoes_boost is set, capped
+ * at 64.  fall_rows_per_frame <= 1 is the original one row.  couple bit0 feeds the
+ * configured cap into the conveyor kick; bit1 lets a tall jump keep refilling the
+ * ice slide.  Both clear is the original kick and the original refill length. */
+void game_set_tuning(Game *g, int jump_rows, int fall_rows_per_frame, int shoes_boost, int couple);
 /* place the hero's top-left at map (col,row): the fight.bin entry model
  * (scroll_col = col-16, scroll_row = (row - row_bias) & 63, hero on screen (12, row_bias)) */
 void game_place(Game *g, int col, int row, int face_left);

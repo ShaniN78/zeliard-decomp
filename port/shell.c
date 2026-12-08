@@ -51,7 +51,10 @@ static int dir_has_game(const char *dir)
 const char *shell_find_dir(const char *hint)
 {
     static const char *cands[] = {"zeliard", "../zeliard", "./", NULL};
+    const char *env = getenv("ZELIARD_DATA");
+    /* --dir, then ZELIARD_DATA, then the ini's dir=, then the built-in probes. */
     if (hint && dir_has_game(hint)) return hint;
+    if (env && *env && dir_has_game(env)) return env;
     if (shell_cfg_dir[0] && dir_has_game(shell_cfg_dir)) return shell_cfg_dir;
     if (shell_data_dir[0] && dir_has_game(shell_data_dir)) return shell_data_dir;
     for (int i = 0; cands[i]; i++)
@@ -148,6 +151,7 @@ static void load_banks_by_index(Shell *s, Game *g, int ai_index, int enp_index)
     }
     g->ai = s->ai.loaded ? &s->ai : NULL;
     g->egfx = s->egfx.ncells ? &s->egfx : NULL;
+    g->enp_bank = (uint8_t)enp_index;
 }
 
 void shell_load_enemy_banks(Shell *s, const Map *m)

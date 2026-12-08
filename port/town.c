@@ -4,6 +4,7 @@
  * (src/shops.c) and the status screen (select.bin, status.c) run on top of it;
  * the parallax backdrop painters are not implemented.  Hex tags are town.bin addresses; docs/TOWN.md is the spec.  */
 #include "town.h"
+#include "hd.h"
 #include "audio.h"
 #include "sar.h"
 #include "render.h"
@@ -1231,6 +1232,7 @@ int town_npc_screen_col(const Town *t, int i, int *sc)
 
 void town_render(uint8_t *fb, const Town *t)
 {
+    hd_begin();
     /* mole.bin's furniture is painted once and never redrawn (gfx.h); keep it
      * in the persistent fb so a draw on it (the status screen's stray magic
      * name, #103) survives.  Clear only what the furniture does not cover and
@@ -1272,7 +1274,14 @@ void town_render(uint8_t *fb, const Town *t)
             /* GT_FLUSH draws *every* cell, cell 0 included: in rows 0-2 its
              * mask is all sky, which is how the backdrop shows through. */
             if (!t->tiles->present[v]) continue;
-            blit_cell8(fb, &t->tiles->cell[v], r < 3 ? t->tiles->sky[v] : NULL, bd, 48 + c * 8 + wx, TOWN_Y + r * 8);
+            int tx = 48 + c * 8 + wx, ty = TOWN_Y + r * 8;
+            blit_cell8(fb, &t->tiles->cell[v], r < 3 ? t->tiles->sky[v] : NULL, bd, tx, ty);
+            if (hd_active()) {
+                uint8_t m[64];
+                for (int rr = 0; rr < 8; rr++)
+                    for (int k = 0; k < 8; k++) m[rr * 8 + k] = t->tiles->cell[v].px[rr][k] != 0;
+                hd_note(HD_TOWN_TILE, t->map->tileset, v, tx, ty, 8, 8, m);
+            }
         }
     }
     if (s_bg_only) return;                                          /* split step (#143): backdrop and tiles only */
@@ -1298,7 +1307,15 @@ void town_render(uint8_t *fb, const Town *t)
             if (!cell || cell > t->spr->ncells) continue;
             int cx = sc + k / 3, cy = TOWN_NPC_ROW + k % 3;
             if (s_sm ? (cx < -1 || cx > TOWN_SCR_COLS) : (cx < 0 || cx >= TOWN_SCR_COLS)) continue;
-            blit_sprite(fb, &t->spr->cell[cell - 1], 48 + cx * 8 + nofs, TOWN_Y + cy * 8);
+            int nx = 48 + cx * 8 + nofs, ny = TOWN_Y + cy * 8;
+            blit_sprite(fb, &t->spr->cell[cell - 1], nx, ny);
+            if (hd_active()) {
+                uint8_t m[64];
+                const Cell2 *scell = &t->spr->cell[cell - 1];
+                for (int rr = 0; rr < 8; rr++)
+                    for (int kk = 0; kk < 8; kk++) m[rr * 8 + kk] = scell->mask[rr][kk] != 0;
+                hd_note(HD_TOWN_NPC, t->map->gfx, cell - 1, nx, ny, 8, 8, m);
+            }
         }
     }
     /* the hero: the same 2x3 layout, tman cells (0-based) */
@@ -1311,7 +1328,15 @@ void town_render(uint8_t *fb, const Town *t)
             if (cell >= t->hero->ncells) continue;
             int cx = t->hero_scr_col + k / 3, cy = TOWN_NPC_ROW + k % 3;
             if (s_sm ? (cx < -1 || cx > TOWN_SCR_COLS) : (cx < 0 || cx >= TOWN_SCR_COLS)) continue;
-            blit_sprite(fb, &t->hero->cell[cell], 48 + cx * 8 + (s_sm ? s_sm->hx : 0), TOWN_Y + cy * 8);
+            int hx = 48 + cx * 8 + (s_sm ? s_sm->hx : 0), hy = TOWN_Y + cy * 8;
+            blit_sprite(fb, &t->hero->cell[cell], hx, hy);
+            if (hd_active()) {
+                uint8_t m[64];
+                const Cell2 *hcell = &t->hero->cell[cell];
+                for (int rr = 0; rr < 8; rr++)
+                    for (int kk = 0; kk < 8; kk++) m[rr * 8 + kk] = hcell->mask[rr][kk] != 0;
+                hd_note(HD_TOWN_HERO, 0, cell, hx, hy, 8, 8, m);
+            }
         }
     }
     dlg_render(fb, t);                                              /* 63C5 */
