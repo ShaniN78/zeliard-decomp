@@ -1043,6 +1043,12 @@ fuzz/obj/%.o: %.c
 	@mkdir -p fuzz/obj
 	$(FUZZ_CC) $(FUZZ_CFLAGS) $(FUZZ_SAN) -fsanitize=fuzzer-no-link -c -o $@ $<
 
+# miniz.c lives under third_party/, so the %.c pattern above cannot see it.
+# png.c (in CORE, so in every harness) calls mz_uncompress.
+fuzz/obj/miniz.o: third_party/miniz/miniz.c third_party/miniz/miniz.h
+	@mkdir -p fuzz/obj
+	$(FUZZ_CC) $(FUZZ_CFLAGS) $(FUZZ_SAN) -fsanitize=fuzzer-no-link -w -DMINIZ_NO_STDIO -c -o $@ $<
+
 fuzz/fuzz_%: fuzz/fuzz_%.c $(FUZZ_OBJ)
 	$(FUZZ_CC) $(FUZZ_CFLAGS) $(FUZZ_SAN) -fsanitize=fuzzer -o $@ $^ -lm
 
