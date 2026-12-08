@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Cross-build the Windows release zip from Linux with mingw-w64:
 #
-#   build/win/zeliard-<ver>-windows-x64.zip   (zeliard.exe, SDL2.dll, README.txt, LICENSE)
+#   build/win/zeliard-<ver>-windows-x64.zip
+#     zeliard.exe, SDL2.dll, zeliard.ini, README.txt, LICENSE, SDL2-LICENSE.txt
 #
 #   packaging/windows/build.sh [version]
 #
@@ -70,6 +71,7 @@ cp "$SDL/bin/SDL2.dll" "$STAGE/"
 cp "$REPO/LICENSE" "$STAGE/LICENSE"
 cp "$SDL/../LICENSE.txt" "$STAGE/SDL2-LICENSE.txt"
 sed "s/@VERSION@/$VERSION/" "$HERE/README.txt" | sed 's/$/\r/' > "$STAGE/README.txt"
+sed 's/$/\r/' "$HERE/zeliard.ini" > "$STAGE/zeliard.ini"
 ZIP="$OUT/zeliard-$VERSION-windows-x64.zip"
 rm -f "$ZIP"
 (cd "$OUT/stage" && zip -qr "$ZIP" "zeliard-$VERSION-windows-x64")

@@ -1,9 +1,17 @@
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
 /* shell.c — the resource / transition layer shared by every front end.
  * Lifted verbatim out of main.c; the addresses in the comments are GAME.BIN,
  * fight.bin and town.bin offsets. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
 #include "sar.h"
 #include "shell.h"
 #include "render.h"
@@ -34,6 +42,39 @@ void shell_set_data_dir(const char *dir)
     else shell_data_dir[0] = 0;
 }
 
+/* Where the executable lives, so a double-clicked Windows build finds
+ * zeliard\, hd\ and mods\ next to zeliard.exe even when the working
+ * directory is somewhere else. */
+static char shell_exe_dir_buf[1024];
+const char *shell_exe_dir(void) { return shell_exe_dir_buf; }
+
+static void strip_filename(char *path)
+{
+    char *slash = strrchr(path, '/');
+    char *bs = strrchr(path, '\\');
+    if (bs && (!slash || bs > slash)) slash = bs;
+    if (slash && slash != path) *slash = 0;
+    else if (slash == path) path[1] = 0;          /* "/" */
+    else path[0] = 0;
+}
+
+void shell_locate_exe(const char *argv0)
+{
+    char buf[1024];
+    buf[0] = 0;
+#ifdef _WIN32
+    DWORD n = GetModuleFileNameA(NULL, buf, (DWORD)sizeof buf);
+    if (n == 0 || n >= sizeof buf) buf[0] = 0;
+#else
+    ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
+    if (n > 0) buf[n] = 0;
+    else buf[0] = 0;
+#endif
+    if (!buf[0] && argv0 && *argv0) snprintf(buf, sizeof buf, "%s", argv0);
+    strip_filename(buf);
+    snprintf(shell_exe_dir_buf, sizeof shell_exe_dir_buf, "%s", buf);
+}
+
 /* A folder is the game folder only when all three ZELRES*.SAR archives are
  * there.  game_fopen (sar.c) tries the name as given and all-lower-case, which
  * is the port's one case-insensitive helper (#57). */
@@ -51,11 +92,19 @@ static int dir_has_game(const char *dir)
 const char *shell_find_dir(const char *hint)
 {
     static const char *cands[] = {"zeliard", "../zeliard", "./", NULL};
+    static char exe_game[1024];
     const char *env = getenv("ZELIARD_DATA");
-    /* --dir, then ZELIARD_DATA, then the ini's dir=, then the built-in probes. */
+    /* --dir, then ZELIARD_DATA, then the ini's dir=, then a zeliard\ folder
+     * next to the executable (the Windows zip layout), then the exe's own
+     * folder, then the pref-path drop folder, then the cwd probes. */
     if (hint && dir_has_game(hint)) return hint;
     if (env && *env && dir_has_game(env)) return env;
     if (shell_cfg_dir[0] && dir_has_game(shell_cfg_dir)) return shell_cfg_dir;
+    if (shell_exe_dir_buf[0]) {
+        snprintf(exe_game, sizeof exe_game, "%s/zeliard", shell_exe_dir_buf);
+        if (dir_has_game(exe_game)) return exe_game;
+        if (dir_has_game(shell_exe_dir_buf)) return shell_exe_dir_buf;
+    }
     if (shell_data_dir[0] && dir_has_game(shell_data_dir)) return shell_data_dir;
     for (int i = 0; cands[i]; i++)
         if (dir_has_game(cands[i])) return cands[i];
