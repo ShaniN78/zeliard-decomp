@@ -67,10 +67,10 @@ typedef struct Shell {
     unsigned  transitions;              /* doors + gates taken */
 } Shell;
 
-/* The game folder, in the order `--dir`, the config's remembered folder (set
- * with shell_set_config_dir), then zeliard/, ../zeliard/, ./.  A candidate only
- * counts when ZELRES1-3.SAR are all there (game_fopen: upper- or lower-case).
- * Returns NULL when none of them has the files. */
+/* The game folder, in the order `--dir`, $ZELIARD_DATA, the config's remembered
+ * folder (set with shell_set_config_dir), then zeliard/, ../zeliard/, ./.  A
+ * candidate only counts when ZELRES1-3.SAR are all there (game_fopen: upper- or
+ * lower-case).  Returns NULL when none of them has the files. */
 const char *shell_find_dir(const char *hint);
 /* The folder `config.c` remembered, consulted by shell_find_dir between the
  * --dir hint and the built-in probes.  NULL or "" clears it. */

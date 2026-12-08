@@ -27,7 +27,9 @@ def extract(sar_path: Path, out_root: Path) -> list[dict]:
     (first,) = struct.unpack_from("<I", raw, 0)
     count = first // 4
     offsets = list(struct.unpack_from(f"<{count}I", raw, 0))
-    out_dir = out_root / sar_path.stem
+    # Docs and msd2mid.py look up extracted/ZELRES1. A lower-case dump
+    # (zelres1.sar) still lands in that directory.
+    out_dir = out_root / sar_path.stem.upper()
     out_dir.mkdir(parents=True, exist_ok=True)
     entries = []
     for i, off in enumerate(offsets):
@@ -53,7 +55,9 @@ def extract(sar_path: Path, out_root: Path) -> list[dict]:
 
 def main() -> None:
     out_root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("extracted")
-    for sar in sorted(Path("zeliard").glob("*.SAR")):
+    sars = sorted(set(Path("zeliard").glob("*.SAR")) | set(Path("zeliard").glob("*.sar"))
+                  | set(Path("zeliard").glob("*.Sar")))
+    for sar in sars:
         entries = extract(sar, out_root)
         bad = [e for e in entries if e["gap"] != 0]
         print(f"{sar.name}: {len(entries)} entries, "

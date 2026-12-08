@@ -37,6 +37,13 @@ typedef struct Config {
     int  fullscreen;                    /* 0/1; -1 = unset */
     char video[CONFIG_STR_MAX];         /* --video spelling; "" = unset */
     char filter[CONFIG_STR_MAX];        /* --filter spelling; "" = unset */
+    char upscale[CONFIG_STR_MAX];       /* pixel-art upscaler: none/scale2x/scale3x/hq2x/xbr2/xbr4; "" = unset */
+    int  jump_height;                   /* unshod rise cap in rows, 0..64; -1 = the original 2 (4 with Feruza shoes) */
+    int  fall_speed;                    /* rows of fall per frame, 1..8; -1 = the original 1 */
+    int  jump_shoes;                    /* 1 = Feruza shoes still double jump_height; 0 = the cap is absolute; -1 = unset (on) */
+    int  jump_couple;                   /* 0 off, 1 conveyor, 2 ice, 3 both; -1 = unset (off: belts and ice stay vanilla) */
+    char hd[CONFIG_PATH_MAX];           /* folder of replacement PNGs; "" = unset */
+    char mods[CONFIG_PATH_MAX];         /* a second replacement folder; "" = unset */
     int  zoom;                          /* Z state: 0 off / normal, 1 cropped, 2 zoom-out 1, 3 zoom-out 2 (the last two in the wide view, #126); -1 = unset */
     int  smooth;                        /* T state (smooth scrolling, #127, #138, #161): the mode 0..4 (off, camera, full, soft, hybrid); -1 = unset */
     int  smooth_lock;                   /* #161 "Lock step to display" (each step a whole number of refreshes): 0/1; -1 = unset (off) */

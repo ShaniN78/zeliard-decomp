@@ -1,0 +1,314 @@
+/* hd.c — see hd.h. */
+#include "hd.h"
+#include "png.h"
+#include <dirent.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+#define HD_MAX_IMG  4096
+#define HD_MAX_NOTE 8192
+#define HD_SCALE_MAX 6
+
+typedef struct HdImg {
+    int kind, a, b;
+    int w, h, logical_w;
+    uint8_t *rgba;
+} HdImg;
+
+typedef struct HdNote {
+    int kind, a, b;
+    int x, y, w, h;
+    int img;
+    uint8_t mask[64];
+    int use_mask;
+} HdNote;
+
+static HdImg imgs[HD_MAX_IMG];
+static int nimg;
+static int scale = 1;
+static HdNote notes[HD_MAX_NOTE];
+static int nnote;
+static uint8_t *out_buf;
+static size_t out_cap;
+static uint8_t *claim;
+
+int hd_active(void) { return nimg > 0; }
+
+void hd_reset(void)
+{
+    for (int i = 0; i < nimg; i++) free(imgs[i].rgba);
+    nimg = 0;
+    scale = 1;
+    nnote = 0;
+}
+
+static int find_img(int kind, int a, int b)
+{
+    for (int i = 0; i < nimg; i++)
+        if (imgs[i].kind == kind && imgs[i].a == a && imgs[i].b == b) return i;
+    return -1;
+}
+
+void hd_add_rgba(int kind, int a, int b, const uint8_t *rgba, int w, int h, int logical_w)
+{
+    if (!rgba || w <= 0 || h <= 0 || logical_w <= 0 || nimg >= HD_MAX_IMG) return;
+    int slot = find_img(kind, a, b);
+    if (slot < 0) slot = nimg++;
+    else free(imgs[slot].rgba);
+    uint8_t *copy = (uint8_t *)malloc((size_t)w * (size_t)h * 4);
+    if (!copy) { if (slot == nimg - 1) nimg--; return; }
+    memcpy(copy, rgba, (size_t)w * (size_t)h * 4);
+    imgs[slot].kind = kind;
+    imgs[slot].a = a;
+    imgs[slot].b = b;
+    imgs[slot].w = w;
+    imgs[slot].h = h;
+    imgs[slot].logical_w = logical_w;
+    imgs[slot].rgba = copy;
+    int s = w / logical_w;
+    if (s < 1) s = 1;
+    if (s > HD_SCALE_MAX) s = HD_SCALE_MAX;
+    if (s > scale) scale = s;
+}
+
+static int hex2(const char *s, int *out)
+{
+    int v = 0;
+    for (int i = 0; i < 2; i++) {
+        char c = s[i];
+        int d = (c >= '0' && c <= '9') ? c - '0' : (c >= 'a' && c <= 'f') ? c - 'a' + 10
+                : (c >= 'A' && c <= 'F') ? c - 'A' + 10 : -1;
+        if (d < 0) return 0;
+        v = v * 16 + d;
+    }
+    *out = v;
+    return 1;
+}
+
+static int mpp_index(const char *name)
+{
+    if (strncmp(name, "mpp", 3) != 0) return -1;
+    if (name[3] >= '1' && name[3] <= '9' && name[4] == 0) return name[3] - '1';
+    if ((name[3] == 'a' || name[3] == 'A') && name[4] == 0) return 9;
+    if ((name[3] == 'b' || name[3] == 'B') && name[4] == 0) return 10;
+    return -1;
+}
+
+/* Match a path relative to the art root.  Returns 1 and fills the key. */
+static int parse_key(const char *rel, int *kind, int *a, int *b, int *logical)
+{
+    int cell = 0, bank = 0, set = 0;
+    *a = 0;
+    *b = 0;
+    *logical = 8;
+    if (strncmp(rel, "tiles/", 6) == 0) {
+        const char *s = rel + 6;
+        const char *sl = strchr(s, '/');
+        if (!sl) return 0;
+        char bankn[16];
+        size_t n = (size_t)(sl - s);
+        if (n >= sizeof bankn) return 0;
+        memcpy(bankn, s, n);
+        bankn[n] = 0;
+        if (strncmp(sl, "/cell_", 6) != 0 || !hex2(sl + 6, &cell)) return 0;
+        if (strcmp(sl + 8, ".png") != 0) return 0;
+        if (!strcmp(bankn, "dchr")) { *kind = HD_DCHR; *b = cell; return 1; }
+        bank = mpp_index(bankn);
+        if (bank < 0) return 0;
+        *kind = HD_TILE;
+        *a = bank;
+        *b = cell;
+        return 1;
+    }
+    if (strncmp(rel, "hero/cell_", 10) == 0 && hex2(rel + 10, &cell) && !strcmp(rel + 12, ".png")) {
+        *kind = HD_HERO; *b = cell; return 1;
+    }
+    if (sscanf(rel, "enemy/bank%d/cell_%2x.png", &bank, &cell) == 2) {
+        *kind = HD_ENEMY; *a = bank; *b = cell; return 1;
+    }
+    if (sscanf(rel, "town/tiles/%d/cell_%2x.png", &set, &cell) == 2) {
+        *kind = HD_TOWN_TILE; *a = set; *b = cell; return 1;
+    }
+    if (sscanf(rel, "town/npc/%d/cell_%2x.png", &set, &cell) == 2) {
+        *kind = HD_TOWN_NPC; *a = set; *b = cell; return 1;
+    }
+    if (strncmp(rel, "town/hero/cell_", 15) == 0 && hex2(rel + 15, &cell) && !strcmp(rel + 17, ".png")) {
+        *kind = HD_TOWN_HERO; *b = cell; return 1;
+    }
+    if (!strcmp(rel, "screen/frame.png")) { *kind = HD_SCREEN; *logical = 320; return 1; }
+    if (!strcmp(rel, "mouth/roka.png")) { *kind = HD_MOUTH; *logical = 224; return 1; }
+    if (!strcmp(rel, "ui/encounter.png")) { *kind = HD_ENCNT; *logical = 224; return 1; }
+    return 0;
+}
+
+static void consider(const char *root, const char *rel)
+{
+    int kind, a, b, logical;
+    if (!parse_key(rel, &kind, &a, &b, &logical)) return;
+    char path[1024];
+    snprintf(path, sizeof path, "%s/%s", root, rel);
+    uint8_t *rgba = NULL;
+    int w = 0, h = 0;
+    if (png_read_rgba(path, &rgba, &w, &h) != 0) {
+        fprintf(stderr, "[hd] cannot read %s\n", path);
+        return;
+    }
+    hd_add_rgba(kind, a, b, rgba, w, h, logical);
+    free(rgba);
+}
+
+static void walk(const char *root, const char *rel)
+{
+    char path[1024];
+    if (rel[0]) snprintf(path, sizeof path, "%s/%s", root, rel);
+    else snprintf(path, sizeof path, "%s", root);
+    DIR *d = opendir(path);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (e->d_name[0] == '.') continue;
+        char child[1024];
+        if (rel[0]) snprintf(child, sizeof child, "%s/%s", rel, e->d_name);
+        else snprintf(child, sizeof child, "%s", e->d_name);
+        char full[1024];
+        snprintf(full, sizeof full, "%s/%s", root, child);
+        struct stat st;
+        if (stat(full, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) walk(root, child);
+        else if (S_ISREG(st.st_mode)) consider(root, child);
+    }
+    closedir(d);
+}
+
+int hd_load(const char *dir)
+{
+    if (!dir || !dir[0]) return 0;
+    struct stat st;
+    if (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode)) return 0;
+    int before = nimg;
+    walk(dir, "");
+    int added = nimg - before;
+    if (added > 0)
+        fprintf(stderr, "[hd] %d replacement%s from %s (scale %dx)\n",
+                added, added == 1 ? "" : "s", dir, scale);
+    return added;
+}
+
+void hd_begin(void) { nnote = 0; }
+
+void hd_note(int kind, int a, int b, int x, int y, int w, int h, const uint8_t *mask)
+{
+    if (!nimg || w <= 0 || h <= 0 || nnote >= HD_MAX_NOTE) return;
+    /* kind 0 is a claim-only rectangle (the message box): it keeps later art
+     * from painting over UI that was drawn on top of the sprites. */
+    int img = -1;
+    if (kind) {
+        img = find_img(kind, a, b);
+        if (img < 0 && kind == HD_TILE && b >= 0x40) img = find_img(HD_DCHR, 0, b);
+        /* An 8x8 blit with no art still has to be remembered when anything is
+         * loaded, so it can keep a sprite in front of a replaced tile.  A large
+         * rectangle (the frame, the cave mouth) is only worth recording when a
+         * PNG exists for it. */
+        if (img < 0 && (w != 8 || h != 8)) return;
+    }
+    HdNote *n = &notes[nnote++];
+    n->kind = kind;
+    n->a = a;
+    n->b = b;
+    n->x = x;
+    n->y = y;
+    n->w = w;
+    n->h = h;
+    n->img = img;
+    n->use_mask = mask != NULL && w == 8 && h == 8;
+    if (n->use_mask) memcpy(n->mask, mask, 64);
+}
+
+static void sample(const HdImg *im, int sx, int sy, int logical_w, int logical_h, uint8_t *rgba)
+{
+    if (logical_w < 1) logical_w = 1;
+    if (logical_h < 1) logical_h = 1;
+    if (sx < 0) sx = 0;
+    if (sy < 0) sy = 0;
+    if (sx >= logical_w) sx = logical_w - 1;
+    if (sy >= logical_h) sy = logical_h - 1;
+    int px = sx * im->w / logical_w;
+    int py = sy * im->h / logical_h;
+    if (px >= im->w) px = im->w - 1;
+    if (py >= im->h) py = im->h - 1;
+    memcpy(rgba, im->rgba + ((size_t)py * im->w + px) * 4, 4);
+}
+
+const uint8_t *hd_composite(const uint8_t *rgb, int w, int h, int *ow, int *oh)
+{
+    if (ow) *ow = w;
+    if (oh) *oh = h;
+    if (!nimg || !rgb || w <= 0 || h <= 0) return NULL;
+    int useful = scale > 1;
+    if (!useful) {
+        for (int i = 0; i < nnote; i++) if (notes[i].img >= 0) { useful = 1; break; }
+    }
+    if (!useful) return NULL;
+    int s = scale < 1 ? 1 : scale;
+    if ((long)w * s > 4096 || (long)h * s > 4096) return NULL;
+    int dw = w * s, dh = h * s;
+    size_t need = (size_t)dw * (size_t)dh * 3;
+    if (out_cap < need) {
+        uint8_t *n = (uint8_t *)realloc(out_buf, need);
+        if (!n) return NULL;
+        out_buf = n;
+        out_cap = need;
+    }
+    uint8_t *cbuf = (uint8_t *)realloc(claim, (size_t)dw * (size_t)dh);
+    if (!cbuf) return NULL;
+    claim = cbuf;
+    memset(claim, 0, (size_t)dw * (size_t)dh);
+    for (int y = 0; y < dh; y++) {
+        const uint8_t *src = rgb + ((size_t)(y / s) * w) * 3;
+        uint8_t *dst = out_buf + (size_t)y * dw * 3;
+        for (int x = 0; x < dw; x++) {
+            const uint8_t *p = src + (x / s) * 3;
+            dst[x * 3] = p[0];
+            dst[x * 3 + 1] = p[1];
+            dst[x * 3 + 2] = p[2];
+        }
+    }
+    for (int ni = nnote - 1; ni >= 0; ni--) {
+        const HdNote *n = &notes[ni];
+        const HdImg *im = n->img >= 0 ? &imgs[n->img] : NULL;
+        for (int sy = 0; sy < n->h; sy++) {
+            int fy = n->y + sy;
+            if (fy < 0 || fy >= h) continue;
+            for (int sx = 0; sx < n->w; sx++) {
+                int fx = n->x + sx;
+                if (fx < 0 || fx >= w) continue;
+                if (n->use_mask && !n->mask[sy * 8 + sx]) continue;
+                uint8_t pix[4];
+                if (im) sample(im, sx, sy, n->w, n->h, pix);
+                for (int dy = 0; dy < s; dy++) {
+                    int yy = fy * s + dy;
+                    for (int dx = 0; dx < s; dx++) {
+                        int xx = fx * s + dx;
+                        size_t i = (size_t)yy * dw + xx;
+                        if (claim[i]) continue;
+                        claim[i] = 1;
+                        if (!im || pix[3] == 0) continue;
+                        uint8_t *d = out_buf + i * 3;
+                        if (pix[3] == 255) { d[0] = pix[0]; d[1] = pix[1]; d[2] = pix[2]; }
+                        else {
+                            int a = pix[3];
+                            d[0] = (uint8_t)((pix[0] * a + d[0] * (255 - a)) / 255);
+                            d[1] = (uint8_t)((pix[1] * a + d[1] * (255 - a)) / 255);
+                            d[2] = (uint8_t)((pix[2] * a + d[2] * (255 - a)) / 255);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (ow) *ow = dw;
+    if (oh) *oh = dh;
+    return out_buf;
+}

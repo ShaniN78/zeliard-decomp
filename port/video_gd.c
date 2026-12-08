@@ -70,9 +70,8 @@ int video_gd_load(VideoGd *v, int mode, const char *dir)
             [VID_CGA] = { "GMCGA.BIN", 0x4A97, 0x259A, 3 }, [VID_CGA2] = { "GMCGA.BIN", 0x4A97, 0x259A, 3 },
             [VID_HGC] = { "GMHGC.BIN", 0x4C23, 0x2600, 3 }, [VID_TANDY] = { "GMTGA.BIN", 0x4BD4, 0x262E, 15 },
         };
-        char path[1024];
-        snprintf(path, sizeof path, "%s/%s", dir, P[mode].file);
-        FILE *f = fopen(path, "rb");
+        /* game_fopen tries the upper-case DOS name and a lower-case dump. */
+        FILE *f = game_fopen(dir, P[mode].file);
         if (f) {
             uint8_t drv[0x800];
             size_t n = fread(drv, 1, sizeof drv, f);

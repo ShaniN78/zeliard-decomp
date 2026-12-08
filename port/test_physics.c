@@ -918,6 +918,93 @@ static void t_wide_walk0(const char *dir) { wide_walk(dir, 0); }
 static void t_wide_walk4(const char *dir) { wide_walk(dir, 4); }
 static void t_wide_walkmax(const char *dir) { wide_walk(dir, WIDE_E_MAX); }
 
+/* Configurable rise / fall.  Defaults (game_set_tuning with a negative cap) stay
+ * on the original 2-row hop.  A taller hop does not change the conveyor kick or
+ * the ice refill unless couple bits ask for it.  The 64-row map wraps. */
+static void t_tune(void)
+{
+    int top;
+    flat_map();
+    for (int hgt = 1; hgt <= 8; hgt++) {
+        start(30, 10, 0);
+        game_set_tuning(&G, hgt, 1, 1, 0);
+        top = 10;
+        for (int i = 0; i < hgt + 3; i++) { step(DIR_UP); if (hrow() < top) top = hrow(); }
+        CHECK(top == 10 - hgt, "jump %d rises %d rows (top %d)", hgt, hgt, top);
+    }
+    start(30, 10, 0);
+    game_set_tuning(&G, -1, 1, 1, 0);
+    top = 10;
+    for (int i = 0; i < 6; i++) { step(DIR_UP); if (hrow() < top) top = hrow(); }
+    CHECK(top == 8, "unset cap stays 2 rows (top %d)", top);
+
+    start(30, 10, 0); G.shoes = 1;
+    game_set_tuning(&G, 3, 1, 1, 0);
+    top = 10;
+    for (int i = 0; i < 12; i++) { step(DIR_UP); if (hrow() < top) top = hrow(); }
+    CHECK(top == 4, "Feruza shoes double a configured cap of 3 (top %d)", top);
+
+    start(30, 10, 0); G.shoes = 1;
+    game_set_tuning(&G, 3, 1, 0, 0);
+    top = 10;
+    for (int i = 0; i < 8; i++) { step(DIR_UP); if (hrow() < top) top = hrow(); }
+    CHECK(top == 7, "jump_shoes off ignores Feruza (top %d)", top);
+
+    flat_map();
+    for (int c = 28; c <= 34; c++) set(c, 8, 6);
+    start(30, 10, 0);
+    game_set_tuning(&G, 8, 1, 1, 0);
+    top = 10;
+    for (int i = 0; i < 10; i++) { step(DIR_UP); if (hrow() < top) top = hrow(); }
+    CHECK(top == 9, "a ceiling still stops a tall jump (top %d)", top);
+
+    flat_map(); start(30, 10, 0);
+    game_set_tuning(&G, 8, 1, 1, 0);
+    for (int i = 0; i < 8; i++) step(DIR_UP);
+    CHECK(hrow() == 2, "8-row jump reaches map row %d", hrow());
+    CHECK(G.hero_scr_row == 6, "the camera stops following at screen row %d", G.hero_scr_row);
+
+    /* The map is a 64-row cylinder.  flat_map's solid ground is rows 13..63, so
+     * the only open air above row 10 is rows 0..12.  A cap of 40 still stops at
+     * row 0: the next probe is row 63, which is solid.  The hero does not fall
+     * through the world. */
+    flat_map(); start(30, 10, 0);
+    game_set_tuning(&G, 40, 1, 1, 0);
+    top = 10;
+    for (int i = 0; i < 20; i++) { step(DIR_UP); if (hrow() < top) top = hrow(); }
+    CHECK(top == 0, "a 40-row cap is stopped by solid ground on the far side of the cylinder (top %d)", top);
+
+    flat_map();
+    for (int c = 20; c < 60; c++) set(c, 12, 0x0C);
+    start(30, 10, 0);
+    game_set_tuning(&G, 8, 1, 1, 0);
+    step(DIR_UP);
+    CHECK(G.conveyor_kick == 1, "a tall jump keeps the vanilla conveyor kick (%d)", G.conveyor_kick);
+    start(30, 10, 0);
+    game_set_tuning(&G, 8, 1, 1, 1);
+    step(DIR_UP);
+    CHECK(G.conveyor_kick == 4, "jump_couple=conveyor uses max_rise>>1 (%d)", G.conveyor_kick);
+
+    flat_map(); tmap.cavern = 4;
+    start(30, 10, 0);
+    game_set_tuning(&G, 8, 1, 1, 0);
+    for (int i = 0; i < 9; i++) step(DIR_UP);
+    CHECK(G.ice_slide == 3, "ice refill stays the length of a 2-row jump (%d)", G.ice_slide);
+    start(30, 10, 0);
+    game_set_tuning(&G, 8, 1, 1, 2);
+    for (int i = 0; i < 9; i++) step(DIR_UP);
+    CHECK(G.ice_slide == 9, "jump_couple=ice counts every rise frame (%d)", G.ice_slide);
+    tmap.cavern = 1;
+
+    flat_map(); start(30, 10, 0);
+    game_set_tuning(&G, 2, 2, 1, 0);
+    step(DIR_UP); step(DIR_UP); step(DIR_UP);
+    int from = hrow();
+    step(0);
+    CHECK(hrow() == from + 2 || (from + 2 > 10 && hrow() == 10),
+          "fall_speed 2 drops two rows (from %d to %d)", from, hrow());
+}
+
 int main(int argc, char **argv)
 {
     const char *dir = argc > 1 ? argv[1] : "../zeliard";
@@ -926,6 +1013,7 @@ int main(int argc, char **argv)
         {"idle", t_idle}, {"walk", t_walk}, {"walls", t_wall}, {"jump", t_jump}, {"ceiling", t_ceiling},
         {"diagonal jump", t_diagonal_jump}, {"gaps", t_gap}, {"edge fall", t_edge_fall}, {"ladder", t_ladder},
         {"conveyor", t_conveyor}, {"hazard", t_hazard}, {"currents", t_current}, {"modern jump", t_modern_jump},
+        {"tune", t_tune},
     };
     for (size_t i = 0; i < sizeof tests / sizeof tests[0]; i++) {
         int before = fails;

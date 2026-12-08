@@ -15,6 +15,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "video.h"
+#include "upscale.h"
+#include "hd.h"
+#include "png.h"
 #include "video_gd.h"
 #include "gd.h"
 #include "sar.h"
@@ -563,6 +566,89 @@ static void t_display_aspect(void)
     }
 }
 
+static void t_upscale(void)
+{
+    printf("upscale         ");
+    ck(upscale_by_name("none") == UPSCALE_NONE && upscale_by_name("xbr") == UPSCALE_XBR2, "names");
+    ck(upscale_by_name("nope") < 0 && upscale_factor(UPSCALE_XBR4) == 4 && upscale_factor(UPSCALE_SCALE3X) == 3, "factor");
+    uint8_t solid[4 * 4 * 3];
+    memset(solid, 0, sizeof solid);
+    for (int i = 0; i < 16; i++) { solid[i * 3] = 10; solid[i * 3 + 1] = 20; solid[i * 3 + 2] = 30; }
+    for (int id = UPSCALE_SCALE2X; id <= UPSCALE_XBR4; id++) {
+        int ow = 0, oh = 0;
+        const uint8_t *o = upscale_apply(id, solid, 4, 4, &ow, &oh);
+        int f = upscale_factor(id);
+        ck(o && ow == 4 * f && oh == 4 * f, "%s size %dx%d", upscale_name(id), ow, oh);
+        int same = 1;
+        if (o) for (int i = 0; i < ow * oh; i++)
+            if (o[i * 3] != 10 || o[i * 3 + 1] != 20 || o[i * 3 + 2] != 30) same = 0;
+        ck(same, "%s leaves a solid colour untouched", upscale_name(id));
+    }
+    /* A one-pixel step.  scale2x turns the inner corner into the neighbour. */
+    uint8_t step[3 * 3 * 3];
+    memset(step, 0, sizeof step);
+    for (int y = 0; y < 3; y++) for (int x = 0; x < 3; x++) {
+        uint8_t *p = step + (y * 3 + x) * 3;
+        int on = x == 2 || y == 2;
+        p[0] = on ? 255 : 0; p[1] = 0; p[2] = 0;
+    }
+    int ow = 0, oh = 0;
+    const uint8_t *s2 = upscale_apply(UPSCALE_SCALE2X, step, 3, 3, &ow, &oh);
+    ck(s2 && ow == 6 && oh == 6, "scale2x of a 3x3 is 6x6");
+    /* Centre pixel (1,1) is black, with red to the right and below: E0 stays black, E1/E2/E3 go red. */
+    if (s2) {
+        const uint8_t *e0 = s2 + ((1 * 2) * 6 + (1 * 2)) * 3;
+        const uint8_t *e3 = s2 + ((1 * 2 + 1) * 6 + (1 * 2 + 1)) * 3;
+        ck(e0[0] == 0 && e3[0] == 255, "scale2x rounds the inner corner (e0 %d e3 %d)", e0[0], e3[0]);
+    }
+    uint8_t s2copy[6 * 6 * 3];
+    if (s2) memcpy(s2copy, s2, sizeof s2copy);
+    const uint8_t *xb = upscale_apply(UPSCALE_XBR2, step, 3, 3, &ow, &oh);
+    ck(xb && ow == 6, "xbr2 runs");
+    int differ = 0;
+    if (s2 && xb) for (int i = 0; i < 6 * 6 * 3; i++) if (s2copy[i] != xb[i]) differ = 1;
+    ck(differ, "xbr2 and scale2x disagree on a diagonal step");
+}
+
+static void t_hd(void)
+{
+    printf("hd override     ");
+    hd_reset();
+    ck(!hd_active(), "no art loaded");
+    uint8_t tile[8 * 8 * 4];
+    for (int i = 0; i < 64; i++) { tile[i * 4] = 255; tile[i * 4 + 1] = 0; tile[i * 4 + 2] = 0; tile[i * 4 + 3] = 255; }
+    hd_add_rgba(HD_TILE, 0, 1, tile, 8, 8, 8);
+    ck(hd_active(), "a registered cell activates the layer");
+    uint8_t src[16 * 16 * 3];
+    memset(src, 0, sizeof src);
+    hd_begin();
+    uint8_t mask[64];
+    memset(mask, 1, sizeof mask);
+    hd_note(HD_TILE, 0, 1, 0, 0, 8, 8, mask);
+    int ow = 0, oh = 0;
+    const uint8_t *out = hd_composite(src, 16, 16, &ow, &oh);
+    ck(out && ow == 16 && oh == 16 && out[0] == 255 && out[1] == 0 && out[8 * 16 * 3] == 0,
+       "the replacement paints its cell and leaves the rest");
+    /* A sprite noted later, with no art, claims its pixels so the tile cannot cover them. */
+    hd_begin();
+    hd_note(HD_TILE, 0, 1, 0, 0, 8, 8, mask);
+    uint8_t spr[64];
+    memset(spr, 0, sizeof spr);
+    spr[0] = 1;
+    hd_note(HD_HERO, 0, 1, 0, 0, 8, 8, spr);
+    out = hd_composite(src, 16, 16, &ow, &oh);
+    ck(out && out[0] == 0, "a later sprite keeps the pixel the tile would have replaced (got %d)", out ? out[0] : -1);
+    /* PNG round-trip through the reader the loader uses. */
+    uint8_t pix[2 * 2 * 3] = { 1, 2, 3,  4, 5, 6,  7, 8, 9,  10, 11, 12 };
+    const char *path = "/tmp/zel_png_rt.png";
+    ck(png_write_rgb(path, pix, 2, 2) == 0, "png write");
+    uint8_t *rgba = NULL; int w = 0, h = 0;
+    ck(png_read_rgba(path, &rgba, &w, &h) == 0 && w == 2 && h == 2 && rgba && rgba[0] == 1 && rgba[3] == 255 && rgba[4] == 4,
+       "png read");
+    free(rgba);
+    hd_reset();
+}
+
 int main(int argc, char **argv)
 {
     const char *dir = argc > 1 ? argv[1] : "../zeliard";
@@ -577,6 +663,8 @@ int main(int argc, char **argv)
     t_town_tables(dir); printf("ok\n");
     t_gd_tables(dir); printf("ok\n");
     t_dissolve(dir); printf("ok\n");
+    t_upscale(); printf("ok\n");
+    t_hd(); printf("ok\n");
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

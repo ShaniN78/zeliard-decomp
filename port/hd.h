@@ -1,0 +1,59 @@
+/* hd.h — replacement art.
+ *
+ * At startup the port scans a user folder (hd/, mods/, --hd, the ini) for
+ * PNGs named after the original cells.  While a frame is drawn, the renderer
+ * records each cell it blits.  The presentation step nearest-neighbour scales
+ * the finished picture by the art's scale, then paints any replacement over
+ * the pixels that cell still owns, so a sprite in front of a replaced tile
+ * keeps its silhouette.
+ *
+ * Nothing here runs unless a PNG was actually loaded, and the indexed
+ * framebuffer the engine and `make verify` use is not modified.
+ *
+ * Naming (hex cell ids, lowercase):
+ *   tiles/mpp1/cell_01.png .. tiles/mpp9, mppa, mppb     cavern tiles, cells 01..3F
+ *   tiles/dchr/cell_40.png                               shared decoration cells
+ *   hero/cell_0a.png                                     fman.grp cells
+ *   enemy/bank00/cell_03.png                             ENP / boss bank index
+ *   town/tiles/0/cell_01.png                             cpat/mpat/dpat
+ *   town/npc/0/cell_01.png                               mman/cman
+ *   town/hero/cell_01.png                                tman.grp
+ *   screen/frame.png                                     full 320x200 furniture (RGBA; keep the playfield transparent)
+ *   mouth/roka.png                                       cave-mouth backdrop
+ *   ui/encounter.png                                     the boss "!" card
+ * Any multiple of the original cell (8, 16, 32, ...) is accepted.  The scale
+ * used for the whole picture is the largest one loaded, capped at 6. */
+#ifndef ZEL_HD_H
+#define ZEL_HD_H
+#include <stdint.h>
+
+enum {
+    HD_TILE = 1,
+    HD_DCHR,
+    HD_HERO,
+    HD_ENEMY,
+    HD_TOWN_TILE,
+    HD_TOWN_NPC,
+    HD_TOWN_HERO,
+    HD_SCREEN,
+    HD_MOUTH,
+    HD_ENCNT
+};
+
+int  hd_active(void);
+void hd_reset(void);
+/* Add every PNG under `dir`.  A missing directory is not an error (returns 0). */
+int  hd_load(const char *dir);
+/* Register one image already decoded to RGBA.  The buffer is copied. */
+void hd_add_rgba(int kind, int a, int b, const uint8_t *rgba, int w, int h, int logical_w);
+/* Start a picture.  Notes from the previous picture are dropped. */
+void hd_begin(void);
+/* `mask` is 64 bytes (row-major, 1 = this source pixel was drawn) for an
+ * 8x8 cell, or NULL for a fully opaque rectangle.  w/h are source pixels. */
+void hd_note(int kind, int a, int b, int x, int y, int w, int h, const uint8_t *mask);
+/* Nearest-scale `rgb` and paint the notes.  NULL when there is nothing to
+ * change (the caller keeps `rgb`).  The returned buffer lives until the next
+ * call and is owned here. */
+const uint8_t *hd_composite(const uint8_t *rgb, int w, int h, int *ow, int *oh);
+
+#endif

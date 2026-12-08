@@ -1,4 +1,6 @@
 #include "png.h"
+#define MINIZ_NO_STDIO
+#include "third_party/miniz/miniz.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -79,4 +81,141 @@ int png_write_rgb(const char *path, const uint8_t *rgb, int w, int h)
     free(z);
     fclose(f);
     return err ? -1 : 0;
+}
+
+static uint32_t be32(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+
+static int paeth(int a, int b, int c)
+{
+    int p = a + b - c, pa = abs(p - a), pb = abs(p - b), pc = abs(p - c);
+    if (pa <= pb && pa <= pc) return a;
+    if (pb <= pc) return b;
+    return c;
+}
+
+int png_read_rgba(const char *path, uint8_t **rgba, int *width, int *height)
+{
+    if (rgba) *rgba = NULL;
+    if (width) *width = 0;
+    if (height) *height = 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return -1; }
+    long sz = ftell(f);
+    if (sz < 8 || sz > 64 * 1024 * 1024) { fclose(f); return -1; }
+    if (fseek(f, 0, SEEK_SET) != 0) { fclose(f); return -1; }
+    uint8_t *file = (uint8_t *)malloc((size_t)sz);
+    if (!file || fread(file, 1, (size_t)sz, f) != (size_t)sz) { free(file); fclose(f); return -1; }
+    fclose(f);
+    static const uint8_t sig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
+    if (memcmp(file, sig, 8) != 0) { free(file); return -1; }
+
+    int w = 0, h = 0, depth = 0, ctype = -1, interlace = 0;
+    uint8_t plte[256 * 3], trns[256];
+    int nplte = 0, ntrns = 0;
+    uint8_t *idat = NULL;
+    size_t idat_len = 0, idat_cap = 0;
+    size_t p = 8;
+    int ok = 0;
+    while (p + 12 <= (size_t)sz) {
+        uint32_t len = be32(file + p);
+        char type[5] = { (char)file[p + 4], (char)file[p + 5], (char)file[p + 6], (char)file[p + 7], 0 };
+        if (p + 12 + len > (size_t)sz) break;
+        const uint8_t *data = file + p + 8;
+        if (!strcmp(type, "IHDR") && len >= 13) {
+            w = (int)be32(data);
+            h = (int)be32(data + 4);
+            depth = data[8];
+            ctype = data[9];
+            interlace = data[12];
+        } else if (!strcmp(type, "PLTE")) {
+            nplte = (int)(len / 3);
+            if (nplte > 256) nplte = 256;
+            memcpy(plte, data, (size_t)nplte * 3);
+        } else if (!strcmp(type, "tRNS")) {
+            ntrns = len > 256 ? 256 : (int)len;
+            memcpy(trns, data, (size_t)ntrns);
+        } else if (!strcmp(type, "IDAT")) {
+            if (idat_len + len > idat_cap) {
+                size_t nc = idat_cap ? idat_cap * 2 : 4096;
+                while (nc < idat_len + len) nc *= 2;
+                uint8_t *n = (uint8_t *)realloc(idat, nc);
+                if (!n) { free(idat); free(file); return -1; }
+                idat = n;
+                idat_cap = nc;
+            }
+            memcpy(idat + idat_len, data, len);
+            idat_len += len;
+        } else if (!strcmp(type, "IEND")) { ok = 1; break; }
+        p += 12 + len;
+    }
+    free(file);
+    if (!ok || w <= 0 || h <= 0 || w > 4096 || h > 4096 || depth != 8 || interlace || !idat) {
+        free(idat);
+        return -1;
+    }
+    int bpp = ctype == 6 ? 4 : ctype == 2 ? 3 : (ctype == 0 || ctype == 3) ? 1 : 0;
+    if (!bpp) { free(idat); return -1; }
+    size_t stride = (size_t)w * (size_t)bpp + 1;
+    size_t rawlen = stride * (size_t)h;
+    uint8_t *raw = (uint8_t *)malloc(rawlen ? rawlen : 1);
+    if (!raw) { free(idat); return -1; }
+    mz_ulong dest = (mz_ulong)rawlen;
+    int z = mz_uncompress(raw, &dest, idat, (mz_ulong)idat_len);
+    free(idat);
+    if (z != MZ_OK || dest != rawlen) { free(raw); return -1; }
+
+    for (int y = 0; y < h; y++) {
+        uint8_t *row = raw + (size_t)y * stride;
+        uint8_t *prev = y ? raw + (size_t)(y - 1) * stride : NULL;
+        uint8_t *x = row + 1;
+        int filter = row[0];
+        int n = w * bpp;
+        if (filter == 0) continue;
+        if (filter == 1) {
+            for (int i = 0; i < n; i++) x[i] = (uint8_t)(x[i] + (i >= bpp ? x[i - bpp] : 0));
+        } else if (filter == 2) {
+            for (int i = 0; i < n; i++) x[i] = (uint8_t)(x[i] + (prev ? prev[1 + i] : 0));
+        } else if (filter == 3) {
+            for (int i = 0; i < n; i++) {
+                int a = i >= bpp ? x[i - bpp] : 0;
+                int b = prev ? prev[1 + i] : 0;
+                x[i] = (uint8_t)(x[i] + (a + b) / 2);
+            }
+        } else if (filter == 4) {
+            for (int i = 0; i < n; i++) {
+                int a = i >= bpp ? x[i - bpp] : 0;
+                int b = prev ? prev[1 + i] : 0;
+                int c = (prev && i >= bpp) ? prev[1 + i - bpp] : 0;
+                x[i] = (uint8_t)(x[i] + paeth(a, b, c));
+            }
+        } else { free(raw); return -1; }
+    }
+
+    uint8_t *out = (uint8_t *)malloc((size_t)w * (size_t)h * 4);
+    if (!out) { free(raw); return -1; }
+    for (int y = 0; y < h; y++) {
+        uint8_t *x = raw + (size_t)y * stride + 1;
+        uint8_t *d = out + ((size_t)y * w) * 4;
+        for (int i = 0; i < w; i++, d += 4) {
+            if (ctype == 6) { d[0] = x[0]; d[1] = x[1]; d[2] = x[2]; d[3] = x[3]; x += 4; }
+            else if (ctype == 2) { d[0] = x[0]; d[1] = x[1]; d[2] = x[2]; d[3] = 255; x += 3; }
+            else if (ctype == 0) { d[0] = d[1] = d[2] = x[0]; d[3] = 255; x++; }
+            else {
+                int ix = x[0];
+                x++;
+                if (ix < nplte) { d[0] = plte[ix * 3]; d[1] = plte[ix * 3 + 1]; d[2] = plte[ix * 3 + 2]; }
+                else d[0] = d[1] = d[2] = 0;
+                d[3] = ix < ntrns ? trns[ix] : 255;
+            }
+        }
+    }
+    free(raw);
+    if (rgba) *rgba = out; else free(out);
+    if (width) *width = w;
+    if (height) *height = h;
+    return 0;
 }

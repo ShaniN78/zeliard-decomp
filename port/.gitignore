@@ -31,4 +31,5 @@ test_sync
 test_mapview
 test_smooth
 test_legend
+test_prompt
 map_widths
