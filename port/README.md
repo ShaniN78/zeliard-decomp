@@ -55,7 +55,7 @@ make                 # port/zeliard (SDL2 if pkg-config/sdl2-config finds it, el
 make test            # physics (241) + combat/AI (260) + town (174) + boss (642) + shop (205)
                      #   + status (93) + playthrough (207) + audio (426) + cutscene (52)
                      #   + video (251) + config (384) + sync (144) + mapview (113) + smooth (255)
-                     #   + legend (149) + prompt (62) + interp (74) + parallax (61) = 3793 assertions.  Needs no game files:
+                     #   + legend (149) + prompt (62) + interp (74) + parallax (110) = 3842 assertions.  Needs no game files:
                      #   every binary skips its data half when zeliard/ is not there.
 make verify          # 235 headless renders diffed against the DOSBox captures in docs/screenshots/,
                      #   plus the gd decoders vs tools/grp2png.py over all 31 intro/ending resources
@@ -1640,11 +1640,14 @@ scroll_row 61).  The map header's own start (26,16) is a different entry; use
   `frame_rate=original`, vsync (60 Hz) and 144 Hz; the logic rate stays 11.8 Hz
   while the present rate follows the display.  A 2× HD sprite and a 2× upscaler
   grid place a half-pixel offset on the next output pixel.
-* `test_parallax.c` — 61 assertions over multi-layer backgrounds.  The ten towns
+* `test_parallax.c` — 110 assertions over multi-layer backgrounds.  The ten towns
   (file stem, place name, shop id, outdoor versus underground, scroll travel),
-  a `layers.ini` parse, factor / repeat / autoscroll math, a scene change snapping
-  the camera, the original backdrop staying until a set exists, a synthetic PNG
-  punched through holes but not through a tile, and a `game_step` hash that does
+  a `layers.ini` parse (`alpha=1` fully opaque, `repeat_x` as 0/1/on/off, an
+  unknown `name` key kept), factor / repeat / autoscroll math, a scene change
+  snapping the camera, the original backdrop staying until a set exists, a
+  synthetic PNG punched through holes but not through a tile, the Muralla
+  sheet sizes composited at 4× (opaque clouds and treeline, navy sky left for
+  the tile blit, a missing file warned), and a `game_step` hash that does
   not move when parallax is switched on.
 * `tools/compare_shot.py` — playfield diff against a DOSBox capture.
 

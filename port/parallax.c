@@ -1,5 +1,6 @@
 /* parallax.c — see parallax.h.  Presentation only. */
 #include "parallax.h"
+#include "gfx.h"
 #include "png.h"
 #include <ctype.h>
 #include <dirent.h>
@@ -92,6 +93,9 @@ static void layer_key(ParallaxLayer *L, const char *key, const char *val)
     if (!strcmp(key, "repeat_x")) { int o = 1; if (parse_on(val, &o)) L->repeat_x = o; return; }
     if (!strcmp(key, "autoscroll")) { L->autoscroll = strtod(val, NULL); return; }
     if (!strcmp(key, "alpha")) {
+        /* A decimal is a fraction of full opacity (0.5 → 128, 1.0 → 255).
+         * The integers 0 and 1 are those same fractions: alpha=1 is fully
+         * opaque, not one count out of 255.  Integers 2..255 stay bytes. */
         if (strchr(val, '.')) {
             double a = strtod(val, NULL);
             if (a < 0) a = 0;
@@ -99,9 +103,12 @@ static void layer_key(ParallaxLayer *L, const char *key, const char *val)
             L->alpha = (int)(a * 255 + 0.5);
         } else {
             int a = atoi(val);
-            if (a < 0) a = 0;
-            if (a > 255) a = 255;
-            L->alpha = a;
+            if (a <= 0) L->alpha = 0;
+            else if (a == 1) L->alpha = 255;
+            else {
+                if (a > 255) a = 255;
+                L->alpha = a;
+            }
         }
         return;
     }
@@ -114,7 +121,9 @@ static void layer_key(ParallaxLayer *L, const char *key, const char *val)
         if (s < 1) s = 1;
         if (s > 8) s = 8;
         L->author_scale = s;
+        return;
     }
+    if (key[0]) fprintf(stderr, "[parallax] unknown key '%s' (ignored)\n", key);
 }
 
 int parallax_parse(ParallaxSet *s, const char *text)
@@ -208,6 +217,25 @@ double parallax_camera(int prev_scene, int curr_scene, double prev_cam, double c
 static ParallaxSet sets[PARALLAX_SETS];
 static int nsets;
 static int enabled = 1;
+/* Town tile pixels painted in the original navy sky show the layers.
+ * On by default; parallax_sky=off in zeliard.ini restores the solid colour. */
+static int sky_through = 1;
+
+void parallax_set_sky(int on) { sky_through = on != 0; }
+int  parallax_sky_on(void) { return sky_through; }
+
+int parallax_town_rows(void)
+{
+    return sky_through ? PARALLAX_TOWN_TILE_H : PARALLAX_TOWN_H;
+}
+
+int parallax_punch_sky(uint8_t px)
+{
+    if (!sky_through) return 0;
+    gfx_pal_init();
+    const uint8_t *c = PAL_RGB[px & 63];
+    return c[0] == 0 && c[1] == 0 && c[2] == 125;
+}
 
 static struct {
     const uint8_t *indexed;
@@ -235,16 +263,27 @@ static ParallaxSet *find_id(int kind, const char *id)
     return NULL;
 }
 
-static int load_layer_files(ParallaxSet *s, const char *dir)
+static void slashify(char *s)
+{
+    for (; *s; s++) if (*s == '\\') *s = '/';
+}
+
+static const char *kind_name(int kind)
+{
+    return kind == PARALLAX_TOWN ? "town" : "cave";
+}
+
+static int load_layer_files(ParallaxSet *s, const char *dir, int kind, const char *id)
 {
     int got = 0;
     for (int i = 0; i < s->n; i++) {
         if (!s->layer[i].file[0]) continue;
         char path[512];
         snprintf(path, sizeof path, "%s/%s", dir, s->layer[i].file);
+        slashify(path);
         int w = 0, h = 0;
         if (png_peek_size(path, &w, &h) != 0) {
-            fprintf(stderr, "[parallax] cannot read %s\n", path);
+            fprintf(stderr, "[parallax] %s %s: cannot load %s\n", kind_name(kind), id, s->layer[i].file);
             continue;
         }
         snprintf(s->layer[i].path, sizeof s->layer[i].path, "%s", path);
@@ -275,13 +314,15 @@ static int load_ini(int kind, const char *id, const char *dir)
     }
     s->kind = kind;
     snprintf(s->id, sizeof s->id, "%s", id);
-    load_layer_files(s, dir);
+    load_layer_files(s, dir, kind, id);
     /* a layer with no pixels does not count as content */
     int w = 0;
     for (int i = 0; i < s->n; i++)
         if (s->layer[i].rgba || s->layer[i].path[0]) s->layer[w++] = s->layer[i];
         else free(s->layer[i].rgba);
     s->n = w;
+    if (w > 0)
+        fprintf(stderr, "[parallax] %s %s: %d layer%s\n", kind_name(kind), id, w, w == 1 ? "" : "s");
     if (!w) {
         parallax_set_free(s);
         if (s == &sets[nsets - 1]) nsets--;
@@ -420,7 +461,7 @@ static void ensure_layer(ParallaxLayer *L)
     uint8_t *rgba = NULL;
     int w = 0, h = 0;
     if (png_read_rgba(L->path, &rgba, &w, &h) != 0 || !rgba) {
-        fprintf(stderr, "[parallax] cannot read %s\n", L->path);
+        fprintf(stderr, "[parallax] cannot load %s\n", L->path);
         L->path[0] = 0;
         return;
     }

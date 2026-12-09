@@ -1165,6 +1165,9 @@ static void blit_cell8(uint8_t *fb, const Cell8 *c, const uint8_t sky[8][8],
                 v = parallax_hides_backdrop() ? 0
                   : (bd && bd->loaded) ? bd->back[yy * FB_W + xx] : SKY_IDX;
             else v = c->px[r][k];
+            /* Navy (0,0,125) baked into a tile, including rows below the sky
+             * mask, is the same sky.  A sprite drawn later overwrites it. */
+            if (parallax_hides_backdrop() && parallax_punch_sky(v)) v = 0;
             fb[yy * FB_W + xx] = v;
         }
     }
