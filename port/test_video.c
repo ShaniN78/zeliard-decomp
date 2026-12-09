@@ -894,6 +894,75 @@ static void t_hd(void)
             free(screen);
         }
     }
+
+    /* More cells than the old 4096 table.  Each is a 1x1 image; a few of them,
+     * including ones past 4096, have to come back out of the hash. */
+    hd_reset();
+    {
+        enum { N = 4097 };
+        uint8_t px[4];
+        for (int i = 0; i < N; i++) {
+            px[0] = (uint8_t)(i & 255);
+            px[1] = (uint8_t)((i >> 8) & 255);
+            px[2] = 40;
+            px[3] = 255;
+            hd_add_rgba(HD_TILE, i >> 8, i & 255, px, 1, 1, 1);
+        }
+        static const int want[] = { 0, 1, 4095, 4096 };
+        hd_begin();
+        for (int k = 0; k < 4; k++) {
+            int i = want[k];
+            hd_note(HD_TILE, i >> 8, i & 255, k, 0, 1, 1, NULL);
+        }
+        uint8_t row[4 * 3];
+        for (int i = 0; i < 4; i++) { row[i * 3] = 1; row[i * 3 + 1] = 2; row[i * 3 + 2] = 3; }
+        out = hd_composite(row, 4, 1, &ow, &oh);
+        int ok = out && ow == 4 && oh == 1;
+        for (int k = 0; ok && k < 4; k++) {
+            int i = want[k];
+            ok = rgb_eq(out, 4, k, 0, i & 255, (i >> 8) & 255, 40);
+        }
+        ck(ok, "images past the old 4096 limit stay findable");
+    }
+
+    /* Screen row 17 slid down 4 px hangs halfway into the HUD (y 158). */
+    hd_reset();
+    {
+        uint8_t red[8 * 8 * 4];
+        for (int i = 0; i < 64; i++) { red[i * 4] = 255; red[i * 4 + 1] = 0; red[i * 4 + 2] = 0; red[i * 4 + 3] = 255; }
+        hd_add_rgba(HD_TILE, 0, 1, red, 8, 8, 8);
+        static Game g;
+        static Tileset tiles;
+        memset(&g, 0, sizeof g);
+        memset(&tiles, 0, sizeof tiles);
+        tiles.present[1] = 1;
+        g.tiles = &tiles;
+        g.bg_ring[(game_win(&g) + 17 * ring_w(&g) + 4) % ring_size(&g)] = 1;
+        SmoothOfs sm;
+        memset(&sm, 0, sizeof sm);
+        sm.active = 1;
+        sm.wy = 4;
+        render_set_smooth(&sm);
+        render_set_bg_only(1);
+        render_frame(fb, &g, NULL);
+        render_set_smooth(NULL);
+        render_set_bg_only(0);
+        uint8_t *pic = (uint8_t *)malloc((size_t)FB_W * FB_H * 3);
+        ck(pic != NULL, "clip buffer");
+        if (pic) {
+            for (size_t i = 0; i < (size_t)FB_W * FB_H; i++) {
+                pic[i * 3] = 1; pic[i * 3 + 1] = 2; pic[i * 3 + 2] = 3;
+            }
+            out = hd_composite(pic, FB_W, FB_H, &ow, &oh);
+            int y = PF_Y + 17 * 8 + 4; /* 154: top of the slid tile */
+            ck(out && rgb_eq(out, FB_W, 48, y, 255, 0, 0)
+                  && rgb_eq(out, FB_W, 55, y + 3, 255, 0, 0)
+                  && rgb_eq(out, FB_W, 48, y + 4, 1, 2, 3)
+                  && rgb_eq(out, FB_W, 55, y + 7, 1, 2, 3),
+               "a tile halfway under the playfield does not paint the HUD");
+            free(pic);
+        }
+    }
     hd_reset();
 }
 

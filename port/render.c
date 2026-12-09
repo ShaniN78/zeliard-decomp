@@ -7,15 +7,21 @@
 #include "hd.h"
 #include <string.h>
 
-/* Record a blit for the HD replacement pass.  No-op unless a PNG was loaded. */
+/* Defined below, once the playfield rectangle (v_x, V_PW, V_PH) exists. */
+static int pf_clip(uint8_t m[64], int x, int y);
+
+/* Record a blit for the HD replacement pass.  No-op unless a PNG was loaded.
+ * The blitters clip to the playfield; the note has to as well, or a cell that
+ * hangs into the HUD (the 19th tile row, a slide off the side) paints over it. */
 static void note_tile(const Game *g, int cell, int x, int y, const Cell8 *c, int trans)
 {
     if (!hd_active() || !g->tiles) return;
-    if (!trans) { hd_note(HD_TILE, g->tiles->mpp_index, cell, x, y, 8, 8, NULL); return; }
     uint8_t m[64];
     for (int r = 0; r < 8; r++)
-        for (int k = 0; k < 8; k++) m[r * 8 + k] = c->px[r][k] != 0;
-    hd_note(HD_TILE, g->tiles->mpp_index, cell, x, y, 8, 8, m);
+        for (int k = 0; k < 8; k++) m[r * 8 + k] = !trans || c->px[r][k] != 0;
+    int clip = pf_clip(m, x, y);
+    if (clip < 0) return;
+    hd_note(HD_TILE, g->tiles->mpp_index, cell, x, y, 8, 8, (trans || clip) ? m : NULL);
 }
 static void note_mask(int kind, int a, int b, int x, int y, const uint8_t mask[8][8])
 {
@@ -23,6 +29,7 @@ static void note_mask(int kind, int a, int b, int x, int y, const uint8_t mask[8
     uint8_t m[64];
     for (int r = 0; r < 8; r++)
         for (int k = 0; k < 8; k++) m[r * 8 + k] = mask[r][k] != 0;
+    if (pf_clip(m, x, y) < 0) return;
     hd_note(kind, a, b, x, y, 8, 8, m);
 }
 
@@ -58,6 +65,26 @@ static int v_e;
 #define V_PH (V_ROWS * 8)                   /* playfield height in pixels (PF_H when stock) */
 #define VX(sc) (v_x + ((sc) + v_lo) * 8)    /* x of screen cell `sc` (0 = ring col 4, negative into the left margin) */
 #define VY(sr) (PF_Y + ((sr) + v_rt) * 8)   /* y of screen row `sr` (0 = the window's top row, negative above it) */
+
+/* Drop mask bits outside the playfield.  -1 if nothing remains, 1 if any bit
+ * was cleared, 0 if the cell was already entirely inside. */
+static int pf_clip(uint8_t m[64], int x, int y)
+{
+    int y0 = PF_Y, y1 = PF_Y + V_PH, x0 = v_x, x1 = v_x + V_PW;
+    int cut = 0, any = 0;
+    for (int r = 0; r < 8; r++) {
+        int yy = y + r;
+        int yout = yy < y0 || yy >= y1;
+        for (int k = 0; k < 8; k++) {
+            int i = r * 8 + k;
+            if (!m[i]) continue;
+            if (yout || x + k < x0 || x + k >= x1) { m[i] = 0; cut = 1; }
+            else any = 1;
+        }
+    }
+    if (!any) return -1;
+    return cut ? 1 : 0;
+}
 
 static void blit8(uint8_t *fb, const Cell8 *c, int x, int y)
 {
