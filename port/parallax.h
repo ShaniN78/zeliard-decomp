@@ -19,8 +19,11 @@
  * Both are replaced together.  The near strips at y142 and y150 stay on top.
  * With parallax_sky on (the default), town-tile pixels painted in the original
  * navy sky (RGB 0,0,125) are holes too, and the window runs through the last
- * tile row so the layers show between buildings.  A cavern layer shows
- * through cell 0 only.
+ * tile row so the layers show between buildings.  Underground towns paint the
+ * open cave below y 102 as palette black, so a whole 8x8 cell of palette 0 is
+ * a hole there; a single black pixel in a wall is not.  A cavern layer shows
+ * through an empty cell (ring value 0) and through black pixels that connect
+ * to one.  Black dither inside a rock tile stays put.
  */
 #ifndef ZEL_PARALLAX_H
 #define ZEL_PARALLAX_H
@@ -43,6 +46,8 @@
 #define PARALLAX_TOWN_TILE_H 128
 /* Cavern playfield: rows 14..157. */
 #define PARALLAX_CAVE_H 144
+#define PARALLAX_CAVE_COLS (PARALLAX_VIEW_W / 8)   /* 28: the empty-cell mask, one byte per cell */
+#define PARALLAX_CAVE_ROWS (PARALLAX_CAVE_H / 8)   /* 18 */
 #define PARALLAX_AUTHOR_SCALE 4    /* the scale layers.ini art is drawn at, unless scale= says otherwise */
 
 enum { PARALLAX_NONE = 0, PARALLAX_TOWN = 1, PARALLAX_CAVE = 2 };
@@ -73,7 +78,11 @@ typedef struct ParallaxLayer {
     double factor_y;
     int y;                      /* output-pixel offset of the layer inside the window */
     int repeat_x;               /* 1 = tile horizontally */
-    double autoscroll;          /* output pixels per second, added on top of the scroll */
+    int repeat_y;               /* 1 = tile vertically.  Off by default. */
+    /* Output pixels per second, added on top of the scroll.  Positive drifts
+     * the layer left: parallax_png_x adds it, so the sample moves right
+     * through the PNG and the picture slides the other way. */
+    double autoscroll;
     int alpha;                  /* 0..255 */
     int blend;                  /* PARALLAX_BLEND_* */
     int author_scale;           /* PNG pixels per source pixel; default 4 */
@@ -104,15 +113,24 @@ int  parallax_layer_rgba(ParallaxSet *s, int i, const uint8_t *rgba, int w, int 
 
 void parallax_set_free(ParallaxSet *s);
 
-/* Horizontal position in the layer's PNG.
+/* Position in the layer's PNG, used for both axes.
  *   png = (view_local_out + cam_src * factor * present_scale + autoscroll * seconds)
  *         * author_scale / present_scale
+ * Positive autoscroll drifts the picture left (the sample x increases).
  * repeat wraps into [0, layer_w).  Without repeat, a position outside the
  * image returns -1 (the caller leaves the pixel). */
 double parallax_png_x(double view_local_out, double cam_src, double factor,
                       double autoscroll, double seconds,
                       int present_scale, int author_scale);
 int    parallax_wrap(int x, int w);
+
+/* Unwrapped ring cell.  `cell` is the wrapped coordinate (a map column, or
+ * scroll_row & 63) and `period` is the ring length (the map width, or 64).
+ * The first call stores `cell`.  Later calls add the shortest step, so the
+ * cave's row seam (63 → 0) and MP21's column seam (last column → 0) advance
+ * by one cell instead of jumping back to the start.  `*acc` is the running
+ * unwrapped cell.  Returns it. */
+int    parallax_unwrap(int *acc, int *prev, int *have, int cell, int period);
 
 /* The camera a layer should follow.  A scene change returns curr, not a blend
  * of prev and curr.  Otherwise curr + (prev - curr) * (1 - alpha), the same
@@ -137,7 +155,9 @@ int  parallax_town_rows(void);
  * town_render writes a hole there so sprites drawn afterwards stay. */
 int  parallax_punch_sky(uint8_t px);
 
-/* The set for this town index or cave name (mp10), or the default set, or NULL. */
+/* The set for this town index or cave name (mp10), or the default set, or NULL.
+ * A cave with no folder of its own uses that cavern's first map (MP21 and
+ * MP2D both use MP20) before "default". */
 const ParallaxSet *parallax_for_town(int index);
 const ParallaxSet *parallax_for_cave(const char *map_name);
 
@@ -149,10 +169,16 @@ void parallax_arm(const uint8_t *indexed, int sw, int sh, int kind, int scene,
                   double cam_x, double cam_y, double time_s,
                   int rx, int ry, int rw, int rh);
 /* As parallax_arm for a cavern, chosen by the map's name ("MP10").  No set
- * disarms, so the black cells stay black. */
+ * disarms, so the black cells stay black.
+ * `empty_cells` is PARALLAX_CAVE_ROWS by PARALLAX_CAVE_COLS, row-major, 1 where
+ * the ring cell is 0.  A pixel of 0 is then a hole only in an empty cell, or
+ * when black pixels connect it (4-connected, inside its own cell) to an
+ * adjacent empty cell.  NULL keeps the old rule that every 0 is a hole.
+ * cell_ox/oy is the smooth-scroll shift of those cells, in source pixels. */
 void parallax_arm_cave(const uint8_t *indexed, int sw, int sh, const char *map_name,
                        double cam_x, double cam_y, double time_s,
-                       int rx, int ry, int rw, int rh);
+                       int rx, int ry, int rw, int rh,
+                       const uint8_t *empty_cells, int cell_ox, int cell_oy);
 /* 1 while a town set is armed.  town_render reads this and skips the panorama
  * and the far strip.  The near strips are not its concern. */
 int  parallax_hides_backdrop(void);

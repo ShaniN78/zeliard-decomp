@@ -15,6 +15,9 @@
 #include "gfx.h"
 #include "physics.h"
 #include "interp.h"
+#include "town.h"
+#include "render.h"
+#include "video.h"
 
 static int checks, failures;
 static void ck(int ok, const char *fmt, ...)
@@ -61,6 +64,7 @@ static void t_parse(void)
         "factor_y = 0.25\n"
         "y = 8\n"
         "repeat_x = on\n"
+        "repeat_y = on\n"
         "autoscroll = 12.5\n"
         "alpha = 0.5\n"
         "blend = add\n"
@@ -74,10 +78,12 @@ static void t_parse(void)
     ck(parallax_parse(&s, text) == 2, "two layers, back to front (got %d)", s.n);
     ck(!strcmp(s.layer[0].file, "sky.png") && s.layer[0].factor == 0, "the far layer is first");
     ck(near(s.layer[0].factor_y, 0.25) && s.layer[0].y == 8, "factor_y and y");
-    ck(s.layer[0].repeat_x == 1 && near(s.layer[0].autoscroll, 12.5), "repeat and autoscroll");
+    ck(s.layer[0].repeat_x == 1 && s.layer[0].repeat_y == 1 && near(s.layer[0].autoscroll, 12.5),
+       "repeat and autoscroll");
     ck(s.layer[0].alpha == 128 && s.layer[0].blend == PARALLAX_BLEND_ADD, "alpha 0.5 and additive blend");
     ck(s.layer[0].author_scale == 4, "scale 4");
-    ck(near(s.layer[1].factor, 0.5) && s.layer[1].repeat_x == 0 && s.layer[1].alpha == 128,
+    ck(near(s.layer[1].factor, 0.5) && s.layer[1].repeat_x == 0 && s.layer[1].repeat_y == 0
+          && s.layer[1].alpha == 128,
        "the near layer");
     /* The Muralla set that painted black: alpha=1 is fully opaque, repeat_x
      * accepts 0 and 1, and an unknown name= key does not drop the layer. */
@@ -147,6 +153,9 @@ static void t_parse(void)
        "an integer above 1 is still a byte");
     ck(parallax_parse(&s, "[layer]\nfile=a.png\nrepeat_x=off\n") == 1 && s.layer[0].repeat_x == 0,
        "repeat_x=off still means do not tile");
+    ck(parallax_parse(&s, "[layer]\nname=cave\nfile=a.png\nrepeat_y=off\n") == 1
+          && s.layer[0].repeat_y == 0 && !strcmp(s.layer[0].file, "a.png"),
+       "name= is accepted and repeat_y=off does not tile");
     ck(parallax_parse(&s, "# nothing\n") < 0, "a file with no layer is refused");
     Config c;
     config_init(&c);
@@ -407,7 +416,7 @@ static void t_muralla(void)
     ck(nsets == 1, "the muralla set is found (got %d)", nsets);
     char *log = slurp("/tmp/zel_parallax_muralla.log");
     ck(log && strstr(log, "[parallax] town muralla: 6 layers"), "startup log names the six layers (got %s)", log ? log : "none");
-    ck(log && strstr(log, "unknown key 'name'"), "name= is warned and ignored");
+    ck(log && !strstr(log, "unknown key 'name'"), "name= is accepted silently (got %s)", log ? log : "none");
     free(log);
     const ParallaxSet *town = parallax_for_town(1);
     ck(town && town->n == 6 && town->layer[0].w == 896 && town->layer[0].h == 512
@@ -540,6 +549,180 @@ static uint32_t physics_hash(void)
     return h;
 }
 
+static void t_underground(void)
+{
+    printf("underground     ");
+    const char *root = "/tmp/zel_parallax_ug";
+    char cmd[512];
+    snprintf(cmd, sizeof cmd, "rm -rf %s && mkdir -p %s/parallax/town/satono", root, root);
+    ck(system(cmd) == 0, "satono art folder");
+    FILE *f = fopen("/tmp/zel_parallax_ug/parallax/town/satono/layers.ini", "w");
+    if (f) { fputs("[layer]\nfile=sky.png\nfactor=0\nscale=1\nrepeat_x=on\nalpha=255\n", f); fclose(f); }
+    uint8_t pix[4 * 3];
+    pix[0] = 255; pix[1] = 0; pix[2] = 0;
+    pix[3] = 255; pix[4] = 0; pix[5] = 0;
+    pix[6] = 255; pix[7] = 0; pix[8] = 0;
+    pix[9] = 255; pix[10] = 0; pix[11] = 0;
+    ck(png_write_rgb("/tmp/zel_parallax_ug/parallax/town/satono/sky.png", pix, 2, 2) == 0, "satono png");
+    parallax_reset();
+    parallax_set_enabled(1);
+    parallax_set_sky(1);
+    ck(parallax_scan(root) == 1 && parallax_for_town(2), "index 2 finds satono");
+
+    static TownMap map;
+    static TownTiles tiles;
+    static Town town;
+    memset(&map, 0, sizeof map);
+    memset(&tiles, 0, sizeof tiles);
+    memset(&town, 0, sizeof town);
+    map.width = 40;
+    map.index = 2;
+    map.town_flags = 1;
+    memset(town.scr_copy, 0xFE, sizeof town.scr_copy);
+    for (int r = 0; r < 8; r++)
+        for (int k = 0; k < 8; k++) {
+            tiles.cell[1].px[r][k] = (uint8_t)(FB_GT | 0);   /* palette black: the open cave */
+            tiles.cell[2].px[r][k] = (uint8_t)(FB_GT | 0);
+        }
+    tiles.cell[2].px[3][3] = (uint8_t)(FB_GT | 1);           /* one lit pixel: a wall */
+    tiles.present[1] = tiles.present[2] = 1;
+    map.grid[4][3] = 1;     /* screen (0, 3) is y 102 */
+    map.grid[5][3] = 2;     /* the wall beside it */
+    map.grid[6][2] = 1;     /* the same black cell above y 102 */
+    town.map = &map;
+    town.tiles = &tiles;
+    town.hero_scr_col = -1;
+    town.scroll_col = 0;
+
+    static uint8_t fb[FB_W * FB_H];
+    parallax_arm(fb, FB_W, FB_H, PARALLAX_TOWN, 2, 0, 0, 0,
+                 PARALLAX_SRC_X, PARALLAX_SRC_Y, PARALLAX_VIEW_W, parallax_town_rows());
+    ck(parallax_hides_backdrop(), "satono's set is armed");
+    town_render(fb, &town);
+    ck(fb[102 * FB_W + 48] == 0 && fb[(102 + 7) * FB_W + 48 + 7] == 0,
+       "an all-black cell at y 102 is a hole");
+    ck(fb[(102 + 3) * FB_W + 56 + 3] == (uint8_t)(FB_GT | 1), "the wall's lit pixel stays");
+    ck(fb[102 * FB_W + 56] == (uint8_t)(FB_GT | 0) && fb[(102 + 7) * FB_W + 56 + 7] == (uint8_t)(FB_GT | 0),
+       "black pixels in a wall are not holes");
+    ck(fb[94 * FB_W + 64] == (uint8_t)(FB_GT | 0), "the same black cell above y 102 stays black");
+
+    map.town_flags = 0;
+    town_render(fb, &town);
+    ck(fb[102 * FB_W + 48] == (uint8_t)(FB_GT | 0), "an outdoor town does not open palette black");
+
+    map.town_flags = 1;
+    parallax_arm(NULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    town_render(fb, &town);
+    ck(fb[102 * FB_W + 48] == (uint8_t)(FB_GT | 0), "without a set the open cave stays the original black");
+    parallax_reset();
+}
+
+static void t_cave_holes(void)
+{
+    printf("cave holes      ");
+    const char *root = "/tmp/zel_parallax_cave";
+    char cmd[640];
+    snprintf(cmd, sizeof cmd, "rm -rf %s && mkdir -p %s/parallax/cave/mp20 %s/parallax/cave/mp21", root, root, root);
+    ck(system(cmd) == 0, "cave art folders");
+    FILE *f = fopen("/tmp/zel_parallax_cave/parallax/cave/mp20/layers.ini", "w");
+    if (f) {
+        fputs("[layer]\nname=far\nfile=far.png\nfactor=0.25\nfactor_y=1\nrepeat_y=on\nscale=1\nalpha=255\n", f);
+        fclose(f);
+    }
+    f = fopen("/tmp/zel_parallax_cave/parallax/cave/mp21/layers.ini", "w");
+    if (f) { fputs("[layer]\nfile=near.png\nfactor=0.9\nscale=1\nalpha=255\n", f); fclose(f); }
+    uint8_t red[2 * 2 * 3];
+    for (int i = 0; i < 4; i++) { red[i * 3] = 255; red[i * 3 + 1] = 0; red[i * 3 + 2] = 0; }
+    uint8_t col[1 * 2 * 3] = { 255, 0, 0,  0, 255, 0 };
+    ck(png_write_rgb("/tmp/zel_parallax_cave/parallax/cave/mp20/far.png", col, 1, 2) == 0, "mp20 png");
+    ck(png_write_rgb("/tmp/zel_parallax_cave/parallax/cave/mp21/near.png", red, 2, 2) == 0, "mp21 png");
+    parallax_reset();
+    parallax_set_enabled(1);
+    int saved = -1;
+    ck(grab_begin("/tmp/zel_parallax_cave.log", &saved), "capture cave load log");
+    int n = parallax_scan(root);
+    grab_end(saved);
+    char *log = slurp("/tmp/zel_parallax_cave.log");
+    ck(n == 2, "mp20 and mp21 both load (got %d)", n);
+    ck(log && !strstr(log, "unknown key"), "name= on a cave layer is silent (got %s)", log ? log : "none");
+    free(log);
+    const ParallaxSet *mp20 = parallax_for_cave("MP20");
+    const ParallaxSet *mp21 = parallax_for_cave("MP21");
+    ck(mp21 && mp21 != mp20 && near(mp21->layer[0].factor, 0.9), "an exact MP21 folder wins");
+    ck(mp20 && mp20->layer[0].repeat_y == 1 && near(mp20->layer[0].factor_y, 1), "repeat_y and factor_y loaded");
+
+    snprintf(cmd, sizeof cmd, "rm -rf %s/parallax/cave/mp21", root);
+    ck(system(cmd) == 0, "drop the exact MP21 folder");
+    parallax_reset();
+    parallax_set_enabled(1);
+    ck(parallax_scan(root) == 1, "only mp20 remains");
+    ck(parallax_for_cave("MP21") == parallax_for_cave("MP20") && parallax_for_cave("MP21"),
+       "MP21 falls back to the cavern's MP20");
+    ck(parallax_for_cave("mp2d") == parallax_for_cave("MP20"), "MP2D falls back to MP20");
+    ck(parallax_for_cave("MP10") == NULL, "another cavern does not borrow MP20");
+
+    enum { W = 24, H = 8 };
+    uint8_t idx[W * H];
+    memset(idx, 5, sizeof idx);
+    for (int y = 0; y < 8; y++)
+        for (int x = 0; x < 8; x++) idx[y * W + x] = 0;
+    idx[0 * W + 8] = 0; idx[0 * W + 9] = 0; idx[0 * W + 10] = 0;
+    idx[4 * W + 9] = 0;
+    for (int y = 0; y < 8; y++)
+        for (int x = 16; x < 24; x++) idx[y * W + x] = 0;
+    uint8_t mask[PARALLAX_CAVE_ROWS * PARALLAX_CAVE_COLS];
+    memset(mask, 0, sizeof mask);
+    mask[0] = 1;
+    uint8_t rgb[W * H * 3];
+    memset(rgb, 9, sizeof rgb);
+    parallax_arm_cave(idx, W, H, "MP21", 0, 0, 0, 0, 0, W, H, mask, 0, 0);
+    const uint8_t *out = parallax_composite(rgb, W, H);
+    ck(out && out[0] == 255 && out[1] == 0, "an empty cell shows the layer");
+    ck(out && out[8 * 3] == 255 && out[10 * 3] == 255, "black pixels connected to the empty cell are holes");
+    ck(out && out[11 * 3] == 9, "a coloured rock pixel stays");
+    ck(out && out[(4 * W + 9) * 3] == 9, "isolated black dither inside the rock stays");
+    ck(out && out[16 * 3] == 9, "a black tile that does not touch an empty cell stays");
+    parallax_arm_cave(idx, W, H, "MP21", 0, 0, 0, 0, 0, W, H, NULL, 0, 0);
+    out = parallax_composite(rgb, W, H);
+    ck(out && out[(4 * W + 9) * 3] == 255, "without the mask every black pixel is a hole");
+
+    memset(idx, 0, sizeof idx);
+    memset(rgb, 3, sizeof rgb);
+    parallax_arm_cave(idx, W, H, "MP20", 0, 2, 0, 0, 0, W, H, NULL, 0, 0);
+    out = parallax_composite(rgb, W, H);
+    ck(out && out[0] == 255 && out[1] == 0 && out[2] == 0,
+       "repeat_y wraps cam_y onto the sheet (got %d,%d,%d)",
+       out ? out[0] : -1, out ? out[1] : -1, out ? out[2] : -1);
+    parallax_arm_cave(idx, W, H, "MP20", 0, 0, 0, 0, 0, W, H, NULL, 0, 0);
+    out = parallax_composite(rgb, W, H);
+    ck(out && out[0] == 255 && out[W * 3 + 1] == 255, "the two rows of the sheet are red then green");
+
+    parallax_reset();
+    parallax_set_enabled(1);
+    snprintf(cmd, sizeof cmd, "rm -rf %s/parallax && mkdir -p %s/parallax/cave/mp10", root, root);
+    ck(system(cmd) == 0, "mp10 folder");
+    f = fopen("/tmp/zel_parallax_cave/parallax/cave/mp10/layers.ini", "w");
+    if (f) { fputs("[layer]\nfile=far.png\nfactor_y=1\nrepeat_y=off\nscale=1\nalpha=255\n", f); fclose(f); }
+    ck(png_write_rgb("/tmp/zel_parallax_cave/parallax/cave/mp10/far.png", col, 1, 2) == 0, "mp10 png");
+    ck(parallax_scan(root) == 1, "mp10 loads");
+    memset(rgb, 3, sizeof rgb);
+    parallax_arm_cave(idx, W, H, "MP10", 0, 2, 0, 0, 0, W, H, NULL, 0, 0);
+    out = parallax_composite(rgb, W, H);
+    ck(out && out[0] == 3, "repeat_y=off does not wrap (got %d)", out ? out[0] : -1);
+
+    int acc = 0, prev = 0, have = 0;
+    ck(parallax_unwrap(&acc, &prev, &have, 63, 64) == 63, "row 63 starts there");
+    ck(parallax_unwrap(&acc, &prev, &have, 0, 64) == 64, "the cave row wrap steps forward");
+    ck(parallax_unwrap(&acc, &prev, &have, 0, 64) == 64, "holding the row does not move");
+    have = 0;
+    ck(parallax_unwrap(&acc, &prev, &have, 95, 96) == 95, "MP21's last column");
+    ck(parallax_unwrap(&acc, &prev, &have, 0, 96) == 96, "MP21's column wrap steps forward");
+    have = 0;
+    ck(parallax_unwrap(&acc, &prev, &have, 0, 64) == 0, "row 0 starts there");
+    ck(parallax_unwrap(&acc, &prev, &have, 63, 64) == -1, "row 0 to 63 steps backward across the seam");
+    parallax_reset();
+}
+
 static void t_logic(void)
 {
     printf("logic           ");
@@ -567,6 +750,8 @@ int main(void)
     t_suppress(); printf("ok\n");
     t_paint();    printf("ok\n");
     t_muralla();  printf("ok\n");
+    t_underground(); printf("ok\n");
+    t_cave_holes();  printf("ok\n");
     t_logic();    printf("ok\n");
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
