@@ -16,8 +16,11 @@
  * The backdrop window is the same rectangle for every town.  Outdoor towns
  * (ympd) fill it with one mountain panorama.  Underground towns (ckpd) used
  * the top 16 source rows as the far strip and the lower 72 as the ceiling.
- * Both are replaced together.  The near strips at y142 and y150, and the
- * town tiles, stay on top.  A cavern layer shows through cell 0 only.
+ * Both are replaced together.  The near strips at y142 and y150 stay on top.
+ * With parallax_sky on (the default), town-tile pixels painted in the original
+ * navy sky (RGB 0,0,125) are holes too, and the window runs through the last
+ * tile row so the layers show between buildings.  A cavern layer shows
+ * through cell 0 only.
  */
 #ifndef ZEL_PARALLAX_H
 #define ZEL_PARALLAX_H
@@ -35,6 +38,9 @@
 #define PARALLAX_TOWN_H 88
 #define PARALLAX_TOWN_FAR_H 16     /* ckpd's far strip, the top of that window */
 #define PARALLAX_TOWN_CEIL_H 72    /* ckpd's ceiling, y30..101 */
+/* y14 through the last tile row (y141) when navy sky pixels are holes.
+ * 128 source rows, 896x512 at 4x.  Stops at the near strips (y142). */
+#define PARALLAX_TOWN_TILE_H 128
 /* Cavern playfield: rows 14..157. */
 #define PARALLAX_CAVE_H 144
 #define PARALLAX_AUTHOR_SCALE 4    /* the scale layers.ini art is drawn at, unless scale= says otherwise */
@@ -122,6 +128,14 @@ void parallax_reset(void);
 /* 1 = draw when a set exists (the default).  0 = never draw, original art stays. */
 void parallax_set_enabled(int on);
 int  parallax_enabled(void);
+/* 1 (default) = town tiles painted navy (RGB 0,0,125) are holes, and the
+ * town window is PARALLAX_TOWN_TILE_H rows.  0 = the 88-row panorama only. */
+void parallax_set_sky(int on);
+int  parallax_sky_on(void);
+int  parallax_town_rows(void);
+/* 1 when this indexed pixel is the navy sky and the option is on.
+ * town_render writes a hole there so sprites drawn afterwards stay. */
+int  parallax_punch_sky(uint8_t px);
 
 /* The set for this town index or cave name (mp10), or the default set, or NULL. */
 const ParallaxSet *parallax_for_town(int index);

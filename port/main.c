@@ -3894,7 +3894,7 @@ static void town_draw(App *a, Town *t, const SmoothOfs *so)
     int town_ok = t->map && !t->status && !t->shop && !t->dsv_pic && !t->dissolve;
     if (town_ok)
         parallax_arm_view(a->fb, PARALLAX_TOWN, t->map->index, NULL, so,
-                          t->scroll_col * 8.0, 0, PARALLAX_VIEW_W, PARALLAX_TOWN_H);
+                          t->scroll_col * 8.0, 0, PARALLAX_VIEW_W, parallax_town_rows());
     else
         parallax_arm(NULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     const int rec = a->split == SPLIT_SPRITES && plain && split_alloc();
@@ -4338,6 +4338,7 @@ static void config_capture(Config *c, const App *a, const char *dir, int backend
     c->frame_rate_hz = a->fr_hz;
     c->interpolate = a->fr_mode == FR_ORIGINAL ? 0 : (a->interpolate ? 1 : 0);
     c->parallax = parallax_enabled() ? 1 : 0;
+    c->parallax_sky = parallax_sky_on() ? 1 : 0;
     c->jump_height = a->jump_height;
     c->fall_speed = a->fall_speed;
     c->jump_shoes = a->jump_shoes;
@@ -4891,6 +4892,7 @@ int main(int argc, char **argv)
     }
     hd_reset();
     if (!a.headless) parallax_set_enabled(cfg.parallax != 0);   /* unset or on: draw a set when one exists */
+    if (!a.headless) parallax_set_sky(cfg.parallax_sky != 0);   /* unset or on: navy town-tile sky is a hole */
     if (a.hd_dir) { hd_load(a.hd_dir); if (!a.headless) parallax_scan(a.hd_dir); }
     if (!a.headless && cfg.mods[0]) { hd_load(cfg.mods); parallax_scan(cfg.mods); }
     {

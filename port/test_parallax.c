@@ -1,11 +1,13 @@
 /* test_parallax.c — layer files, scroll math, and backdrop suppression.
  * Synthetic pixels only.  No game art. */
+#include <fcntl.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include "parallax.h"
 #include "config.h"
 #include "png.h"
@@ -77,6 +79,74 @@ static void t_parse(void)
     ck(s.layer[0].author_scale == 4, "scale 4");
     ck(near(s.layer[1].factor, 0.5) && s.layer[1].repeat_x == 0 && s.layer[1].alpha == 128,
        "the near layer");
+    /* The Muralla set that painted black: alpha=1 is fully opaque, repeat_x
+     * accepts 0 and 1, and an unknown name= key does not drop the layer. */
+    const char *muralla =
+        "[layer]\n"
+        "name=sky\n"
+        "file=sky.png\n"
+        "factor=0\n"
+        "factor_y=0\n"
+        "y=0\n"
+        "repeat_x=0\n"
+        "autoscroll=0\n"
+        "alpha=1\n"
+        "[layer]\n"
+        "name=clouds\n"
+        "file=clouds.png\n"
+        "factor=0.03\n"
+        "factor_y=0\n"
+        "y=0\n"
+        "repeat_x=1\n"
+        "autoscroll=10\n"
+        "alpha=1\n"
+        "[layer]\n"
+        "name=far_peaks\n"
+        "file=far_peaks.png\n"
+        "factor=0.06\n"
+        "y=12\n"
+        "repeat_x=1\n"
+        "alpha=1\n"
+        "[layer]\n"
+        "name=mid_range\n"
+        "file=mid_range.png\n"
+        "factor=0.15\n"
+        "y=92\n"
+        "repeat_x=1\n"
+        "alpha=1\n"
+        "[layer]\n"
+        "name=foothills\n"
+        "file=foothills.png\n"
+        "factor=0.3\n"
+        "y=232\n"
+        "repeat_x=1\n"
+        "alpha=1\n"
+        "[layer]\n"
+        "name=treeline\n"
+        "file=treeline.png\n"
+        "factor=0.55\n"
+        "y=316\n"
+        "repeat_x=1\n"
+        "alpha=1\n";
+    ck(parallax_parse(&s, muralla) == 6, "the Muralla ini keeps all six layers (got %d)", s.n);
+    ck(s.layer[0].alpha == 255 && s.layer[1].alpha == 255 && s.layer[5].alpha == 255,
+       "alpha=1 is fully opaque, not 1/255 (got %d)", s.layer[0].alpha);
+    ck(s.layer[0].repeat_x == 0 && s.layer[1].repeat_x == 1, "repeat_x accepts 0 and 1");
+    ck(!strcmp(s.layer[0].file, "sky.png") && !strcmp(s.layer[5].file, "treeline.png"),
+       "name= is ignored and the files stay");
+    ck(s.layer[0].y == 0 && s.layer[2].y == 12 && s.layer[3].y == 92
+          && s.layer[4].y == 232 && s.layer[5].y == 316, "the layer y offsets");
+    ck(near(s.layer[1].factor, 0.03) && near(s.layer[1].autoscroll, 10)
+          && near(s.layer[4].factor, 0.3) && near(s.layer[5].factor, 0.55),
+       "the Muralla factors");
+    ck(parallax_parse(&s, "[layer]\nfile=a.png\nalpha=1.0\n") == 1 && s.layer[0].alpha == 255,
+       "alpha=1.0 is fully opaque");
+    ck(parallax_parse(&s, "[layer]\nfile=a.png\nalpha=0\n") == 1 && s.layer[0].alpha == 0,
+       "alpha=0 stays transparent");
+    ck(parallax_parse(&s, "[layer]\nfile=a.png\nalpha=2\n") == 1 && s.layer[0].alpha == 2,
+       "an integer above 1 is still a byte");
+    ck(parallax_parse(&s, "[layer]\nfile=a.png\nrepeat_x=off\n") == 1 && s.layer[0].repeat_x == 0,
+       "repeat_x=off still means do not tile");
     ck(parallax_parse(&s, "# nothing\n") < 0, "a file with no layer is refused");
     Config c;
     config_init(&c);
@@ -84,12 +154,16 @@ static void t_parse(void)
     ck(config_set(&c, "parallax", "off") == 1 && c.parallax == 0, "parallax=off");
     ck(config_set(&c, "parallax", "on") == 1 && c.parallax == 1, "parallax=on");
     ck(config_set(&c, "parallax", "maybe") == 0 && c.parallax == 1, "a bad value is refused");
+    ck(c.parallax_sky < 0, "parallax_sky starts unset, which means on");
+    ck(config_set(&c, "parallax_sky", "off") == 1 && c.parallax_sky == 0, "parallax_sky=off");
+    ck(config_set(&c, "parallax_sky", "on") == 1 && c.parallax_sky == 1, "parallax_sky=on");
+    ck(config_set(&c, "parallax_sky", "maybe") == 0 && c.parallax_sky == 1, "a bad parallax_sky is refused");
     char buf[512];
     config_render(&c, buf, sizeof buf);
     Config d;
     config_init(&d);
     config_parse(&d, buf);
-    ck(d.parallax == 1, "parallax round-trips");
+    ck(d.parallax == 1 && d.parallax_sky == 1, "parallax and parallax_sky round-trip");
     parallax_set_free(&s);
 }
 
@@ -192,6 +266,245 @@ static void t_paint(void)
     parallax_reset();
 }
 
+/* The Muralla set that shipped: exact sizes, alpha=1, repeat_x 0/1, name=.
+ * Drawn through parallax_composite the way the game presents a frame. */
+static int write_solid(const char *path, int w, int h, uint8_t r, uint8_t g, uint8_t b)
+{
+    size_t n = (size_t)w * (size_t)h;
+    uint8_t *px = (uint8_t *)malloc(n * 3);
+    if (!px) return -1;
+    for (size_t i = 0; i < n; i++) {
+        px[i * 3] = r;
+        px[i * 3 + 1] = g;
+        px[i * 3 + 2] = b;
+    }
+    int rc = png_write_rgb(path, px, w, h);
+    free(px);
+    return rc;
+}
+
+static int grab_begin(const char *path, int *saved)
+{
+    fflush(stderr);
+    *saved = dup(STDERR_FILENO);
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0 || *saved < 0) return 0;
+    dup2(fd, STDERR_FILENO);
+    close(fd);
+    return 1;
+}
+
+static void grab_end(int saved)
+{
+    fflush(stderr);
+    if (saved >= 0) {
+        dup2(saved, STDERR_FILENO);
+        close(saved);
+    }
+}
+
+static char *slurp(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
+    long n = ftell(f);
+    if (n < 0) { fclose(f); return NULL; }
+    rewind(f);
+    char *b = (char *)malloc((size_t)n + 1);
+    if (!b) { fclose(f); return NULL; }
+    size_t got = fread(b, 1, (size_t)n, f);
+    b[got] = 0;
+    fclose(f);
+    return b;
+}
+
+static const char *MURALLA_INI =
+    "[layer]\n"
+    "name=sky\n"
+    "file=sky.png\n"
+    "factor=0\n"
+    "factor_y=0\n"
+    "y=0\n"
+    "repeat_x=0\n"
+    "autoscroll=0\n"
+    "alpha=1\n"
+    "[layer]\n"
+    "name=clouds\n"
+    "file=clouds.png\n"
+    "factor=0.03\n"
+    "factor_y=0\n"
+    "y=0\n"
+    "repeat_x=1\n"
+    "autoscroll=10\n"
+    "alpha=1\n"
+    "[layer]\n"
+    "name=far_peaks\n"
+    "file=far_peaks.png\n"
+    "factor=0.06\n"
+    "y=12\n"
+    "repeat_x=1\n"
+    "alpha=1\n"
+    "[layer]\n"
+    "name=mid_range\n"
+    "file=mid_range.png\n"
+    "factor=0.15\n"
+    "y=92\n"
+    "repeat_x=1\n"
+    "alpha=1\n"
+    "[layer]\n"
+    "name=foothills\n"
+    "file=foothills.png\n"
+    "factor=0.3\n"
+    "y=232\n"
+    "repeat_x=1\n"
+    "alpha=1\n"
+    "[layer]\n"
+    "name=treeline\n"
+    "file=treeline.png\n"
+    "factor=0.55\n"
+    "y=316\n"
+    "repeat_x=1\n"
+    "alpha=1\n";
+
+static void t_muralla(void)
+{
+    printf("muralla         ");
+    gfx_pal_init();
+    ck(PAL_RGB[5][0] == 0 && PAL_RGB[5][1] == 0 && PAL_RGB[5][2] == 125, "palette index 5 is navy (0,0,125)");
+    ck(PAL_RGB[0x28][0] == 0 && PAL_RGB[0x28][1] == 0 && PAL_RGB[0x28][2] == 125, "palette index 0x28 is the same navy");
+    parallax_set_sky(1);
+    ck(parallax_sky_on() && parallax_town_rows() == PARALLAX_TOWN_TILE_H, "sky holes are on, so the window covers the tiles");
+    ck(PARALLAX_SRC_Y + PARALLAX_TOWN_TILE_H == 142, "the tile window stops where the near strips start");
+    ck(PARALLAX_TOWN_TILE_H * 4 == 512 && PARALLAX_VIEW_W * 4 == 896, "4x tile window is 896x512");
+    ck(parallax_punch_sky(0x40 | 5) && parallax_punch_sky(0x40 | 0x28), "a town tile painted navy is a hole");
+    ck(!parallax_punch_sky(0x2C) && !parallax_punch_sky(0x41), "the flat sky index and a red tile stay");
+    parallax_set_sky(0);
+    ck(!parallax_punch_sky(0x45) && parallax_town_rows() == PARALLAX_TOWN_H, "parallax_sky=off keeps navy and the 88-row window");
+    parallax_set_sky(1);
+
+    const char *root = "/tmp/zel_parallax_muralla";
+    char cmd[512];
+    snprintf(cmd, sizeof cmd, "rm -rf %s && mkdir -p %s/parallax/town/muralla", root, root);
+    ck(system(cmd) == 0, "muralla art folder");
+    FILE *f = fopen("/tmp/zel_parallax_muralla/parallax/town/muralla/layers.ini", "w");
+    ck(f != NULL, "muralla layers.ini");
+    if (f) { fputs(MURALLA_INI, f); fclose(f); }
+    ck(write_solid("/tmp/zel_parallax_muralla/parallax/town/muralla/sky.png", 896, 512, 255, 0, 0) == 0, "sky 896x512");
+    ck(write_solid("/tmp/zel_parallax_muralla/parallax/town/muralla/clouds.png", 1800, 168, 0, 255, 0) == 0, "clouds 1800x168");
+    ck(write_solid("/tmp/zel_parallax_muralla/parallax/town/muralla/far_peaks.png", 1280, 380, 0, 0, 255) == 0, "far peaks 1280x380");
+    ck(write_solid("/tmp/zel_parallax_muralla/parallax/town/muralla/mid_range.png", 1160, 420, 255, 255, 0) == 0, "mid range 1160x420");
+    ck(write_solid("/tmp/zel_parallax_muralla/parallax/town/muralla/foothills.png", 1120, 280, 255, 0, 255) == 0, "foothills 1120x280");
+    ck(write_solid("/tmp/zel_parallax_muralla/parallax/town/muralla/treeline.png", 1520, 196, 0, 255, 255) == 0, "treeline 1520x196");
+
+    parallax_reset();
+    parallax_set_enabled(1);
+    parallax_set_sky(1);
+    int saved = -1;
+    ck(grab_begin("/tmp/zel_parallax_muralla.log", &saved), "capture the startup log");
+    int nsets = parallax_scan(root);
+    grab_end(saved);
+    ck(nsets == 1, "the muralla set is found (got %d)", nsets);
+    char *log = slurp("/tmp/zel_parallax_muralla.log");
+    ck(log && strstr(log, "[parallax] town muralla: 6 layers"), "startup log names the six layers (got %s)", log ? log : "none");
+    ck(log && strstr(log, "unknown key 'name'"), "name= is warned and ignored");
+    free(log);
+    const ParallaxSet *town = parallax_for_town(1);
+    ck(town && town->n == 6 && town->layer[0].w == 896 && town->layer[0].h == 512
+          && town->layer[0].alpha == 255 && town->layer[1].w == 1800 && town->layer[5].h == 196,
+       "headers match the sheets and alpha=1 decoded as opaque");
+
+    /* 320x200 indexed frame, presented at 4x, the way an HD pack does. */
+    enum { SW = 320, SH = 200, SCALE = 4, DW = SW * SCALE, DH = SH * SCALE };
+    static uint8_t idx[SW * SH];
+    static uint8_t big[DW * DH * 3];
+    memset(idx, 0, sizeof idx);
+    memset(big, 0, sizeof big);
+    /* A navy pixel the tile blit did not turn into a hole (a sprite on top). */
+    int below = 110;
+    idx[below * SW + PARALLAX_SRC_X + 1] = 0x40 | 5;
+    for (int oy = below * SCALE; oy < below * SCALE + SCALE; oy++)
+        for (int ox = (PARALLAX_SRC_X + 1) * SCALE; ox < (PARALLAX_SRC_X + 1) * SCALE + SCALE; ox++)
+            big[((size_t)oy * DW + ox) * 3 + 2] = 125;
+    idx[20 * SW + PARALLAX_SRC_X] = 0x41;
+    for (int oy = 20 * SCALE; oy < 20 * SCALE + SCALE; oy++)
+        for (int ox = PARALLAX_SRC_X * SCALE; ox < PARALLAX_SRC_X * SCALE + SCALE; ox++)
+            big[((size_t)oy * DW + ox) * 3] = 9;
+    int rows = parallax_town_rows();
+    parallax_arm(idx, SW, SH, PARALLAX_TOWN, 1, 0, 0, 0, PARALLAX_SRC_X, PARALLAX_SRC_Y, PARALLAX_VIEW_W, rows);
+    ck(parallax_hides_backdrop(), "Muralla suppresses the original panorama");
+    const uint8_t *out = parallax_composite(big, DW, DH);
+    int top = ((PARALLAX_SRC_Y * SCALE) * (SW * SCALE) + PARALLAX_SRC_X * SCALE) * 3;
+    ck(out && out[top] == 0 && out[top + 1] == 255 && out[top + 2] == 0,
+       "the top of the backdrop is the opaque cloud sheet, not black (got %d,%d,%d)",
+       out ? out[top] : -1, out ? out[top + 1] : -1, out ? out[top + 2] : -1);
+    /* local y 400 is source y 114, inside the tile rows, where the treeline sits. */
+    int low_y = (PARALLAX_SRC_Y + 100) * SCALE;
+    int low = (low_y * (SW * SCALE) + PARALLAX_SRC_X * SCALE) * 3;
+    ck(out && out[low] == 0 && out[low + 1] == 255 && out[low + 2] == 255,
+       "between the buildings the treeline shows (got %d,%d,%d)",
+       out ? out[low] : -1, out ? out[low + 1] : -1, out ? out[low + 2] : -1);
+    int navy = (below * SCALE) * (SW * SCALE) + (PARALLAX_SRC_X + 1) * SCALE;
+    ck(out && out[navy * 3] == 0 && out[navy * 3 + 1] == 0 && out[navy * 3 + 2] == 125,
+       "a navy pixel left in the frame (a sprite) is not punched");
+    int tile = (20 * SCALE) * (SW * SCALE) + PARALLAX_SRC_X * SCALE;
+    ck(out && out[tile * 3] == 9, "a solid tile pixel stays");
+
+    /* repeat_x=0: one pixel past the 896-wide sky, with no later layer covering
+     * it, would be skipped.  Clouds repeat, so the top stays covered.  A
+     * one-layer set proves the sky does not wrap. */
+    parallax_reset();
+    parallax_set_enabled(1);
+    snprintf(cmd, sizeof cmd, "rm -rf %s/parallax && mkdir -p %s/parallax/town/muralla", root, root);
+    if (system(cmd) != 0) ck(0, "narrow-sky folders");
+    f = fopen("/tmp/zel_parallax_muralla/parallax/town/muralla/layers.ini", "w");
+    if (f) {
+        fputs("[layer]\nname=sky\nfile=sky.png\nfactor=0\nscale=4\nrepeat_x=0\nalpha=1\ny=0\n", f);
+        fclose(f);
+    }
+    ck(write_solid("/tmp/zel_parallax_muralla/parallax/town/muralla/sky.png", 4, 4, 255, 0, 0) == 0, "a narrow sky");
+    ck(parallax_scan(root) == 1, "the narrow sky loads");
+    memset(idx, 0, sizeof idx);
+    memset(big, 0, sizeof big);
+    parallax_arm(idx, SW, SH, PARALLAX_TOWN, 1, 0, 0, 0, PARALLAX_SRC_X, PARALLAX_SRC_Y, PARALLAX_VIEW_W, PARALLAX_TOWN_H);
+    out = parallax_composite(big, DW, DH);
+    ck(out && out[top] == 255, "repeat_x=0 still draws the pixels that exist");
+    int past = ((PARALLAX_SRC_Y * SCALE) * (SW * SCALE) + (PARALLAX_SRC_X * SCALE + 8)) * 3;
+    ck(out && out[past] == 0, "repeat_x=0 does not wrap (got %d)", out ? out[past] : -1);
+
+    /* A missing sheet is warned and dropped; the set that remains still loads.
+     * A Windows backslash in file= is a normal path separator. */
+    parallax_reset();
+    parallax_set_enabled(1);
+    snprintf(cmd, sizeof cmd, "rm -rf %s/parallax && mkdir -p %s/parallax/town/muralla/sub", root, root);
+    if (system(cmd) != 0) ck(0, "backslash-path folders");
+    f = fopen("/tmp/zel_parallax_muralla/parallax/town/muralla/layers.ini", "w");
+    if (f) {
+        fputs("[layer]\nfile=missing.png\nalpha=1\n[layer]\nfile=sub\\sky.png\nalpha=1\nscale=1\n", f);
+        fclose(f);
+    }
+    uint8_t pix[2 * 2 * 3] = { 0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255 };
+    ck(png_write_rgb("/tmp/zel_parallax_muralla/parallax/town/muralla/sub/sky.png", pix, 2, 2) == 0, "backslash target");
+    saved = -1;
+    grab_begin("/tmp/zel_parallax_muralla.log", &saved);
+    nsets = parallax_scan(root);
+    grab_end(saved);
+    log = slurp("/tmp/zel_parallax_muralla.log");
+    ck(nsets == 1 && parallax_for_town(1) && parallax_for_town(1)->n == 1, "the missing sheet is dropped, the other stays");
+    ck(log && strstr(log, "[parallax] town muralla: cannot load missing.png"), "a failed sheet is warned (got %s)", log ? log : "none");
+    ck(log && strstr(log, "[parallax] town muralla: 1 layer"), "the count is the sheets that loaded");
+    free(log);
+    memset(idx, 0x40, sizeof idx);
+    idx[PARALLAX_SRC_Y * SW + PARALLAX_SRC_X] = 0;
+    static uint8_t small[SW * SH * 3];
+    memset(small, 3, sizeof small);
+    parallax_arm(idx, SW, SH, PARALLAX_TOWN, 1, 0, 0, 0, PARALLAX_SRC_X, PARALLAX_SRC_Y, 8, 4);
+    out = parallax_composite(small, SW, SH);
+    ck(out && out[(PARALLAX_SRC_Y * SW + PARALLAX_SRC_X) * 3 + 2] == 255, "a backslash in file= still decodes");
+    parallax_reset();
+    parallax_set_sky(1);
+}
+
 static uint32_t mix(uint32_t h, uint32_t v) { h ^= v; return h * 16777619u; }
 
 static uint32_t physics_hash(void)
@@ -253,6 +566,7 @@ int main(void)
     t_math();     printf("ok\n");
     t_suppress(); printf("ok\n");
     t_paint();    printf("ok\n");
+    t_muralla();  printf("ok\n");
     t_logic();    printf("ok\n");
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;

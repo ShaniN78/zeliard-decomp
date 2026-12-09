@@ -44,6 +44,9 @@ frame_rate=original draws one picture per logic step, as the port used to.
   parallax=on       on (the default) draws hd\parallax layers behind the town
                     and through empty cavern cells.  off keeps the original
                     backdrop.  REMAKE.md has the sizes and an example layers.ini
+  parallax_sky=on   on (the default) also shows the layers through navy
+                    town-tile sky.  off keeps that colour.  In layers.ini,
+                    alpha=1 means fully opaque
   filter=crt        integer, sharp, smooth, scanlines, soft-scanlines,
                     crt, crt-curved
   fullscreen=1      0 window, 1 fullscreen
