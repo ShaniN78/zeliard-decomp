@@ -2672,8 +2672,8 @@ static void usage(void)
         "              letters U D L R, X (sword), M (magic), E (Enter = status screen) and\n"
         "              K (the LEVEL/EXP chord), 'C types one key (A-Z, 0-9, '< Backspace),\n"
         "              separated by spaces/commas\n"
-        "  --speed N   FF33 speed (frame = 4*N ticks; F9 digit = 10 - N).  A window starts at speed= in the config,\n"
-        "              else 4 (digit 6, 67.6 ms); headless runs (--trace, --script, --screenshot) at the loader's 5 (84.5 ms)\n"
+        "  --speed N   FF33 speed (frame = 4*N ticks; F9 digit = 10 - N).  With no speed= and no --speed,\n"
+        "              a window and a headless run both use the loader's 5 (20 ticks, 84.5 ms, 11.83 Hz)\n"
         "  --scale N   window scale (default 3)\n"
         "  --aspect A  4:3 (default: the shape the driver's monitor had) or 1:1\n"
         "  --filter F  display filter: integer, sharp (sharp-bilinear, default), smooth, scanlines,\n"
@@ -4702,7 +4702,7 @@ int main(int argc, char **argv)
         if (!have_modern && cfg.modern_ui >= 0) a.modern_ui = cfg.modern_ui;   /* #152 */
         if (!have_mctl && cfg.modern_controls >= 0) a.modern_ctl = cfg.modern_controls;   /* #154 */
         if (cfg.legend_hide >= 0) a.legend_hide = cfg.legend_hide;            /* #149 */
-        if (!have_speed) {                      /* #145: the player's speed, else digit 6; the engine's own default stays 5 */
+        if (!have_speed) {                      /* unset speed= is the loader's FF33 5, not the old digit-6 default */
             a.speed = cfg.speed >= 1 && cfg.speed <= 10 ? cfg.speed : SPEED_PLAYER_DEFAULT;
             a.frame_ms = SPEED_FRAME_MS(a.speed);
         }

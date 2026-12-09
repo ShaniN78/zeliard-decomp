@@ -7,9 +7,12 @@
  * The digit is drawn at (0xCC, 0x5A) in colour 1, FF33 = 10 - digit (so 9 is the
  * fastest, FF33 = 1, and 0 the slowest, FF33 = 10), FF75 = 1, and the box stays
  * until any key, direction or fire press, when the screen is restored.  A frame
- * is 4 * FF33 ticks of the 236.7 Hz timer.  The original does not save FF33
- * (GAME.BIN reloads the default 5 on every start); the port's windowed builds
- * remember it as speed= in zeliard.ini (#145) and start at SPEED_PLAYER_DEFAULT.
+ * is 4 * FF33 ticks of the 236.7 Hz timer (PIT divisor 0x13B1).  The loader
+ * (ZELIARD:0173) sets FF33 to 5, so a step is 20 ticks, 84.5 ms, 11.83 Hz.
+ * FF33 4 is 16 ticks, 67.6 ms, 14.79 Hz, and is not the default.  The original
+ * does not save FF33 (GAME.BIN reloads 5 on every start); the port's windowed
+ * builds remember speed= in zeliard.ini (#145) and, with no key, start at
+ * SPEED_PLAYER_DEFAULT, which is that loader value.
  *
  * This module owns the dialog state and its drawing; SDL-free.  main.c feeds it
  * keys and applies `speed` to the real-time loop. */
@@ -21,11 +24,10 @@
 enum { SP_CLOSED = 0, SP_DIGIT, SP_ANY };      /* read_digit / wait for any key */
 enum { SPK_NONE = 0, SPK_DIGIT, SPK_ANY, SPK_CANCEL };
 
-#define SPEED_DEFAULT 5                         /* the loader's FF33: the engine's, the traces', the shops' pacing (#133) */
-/* #145: the player's default, FF33 4 = the F9 digit 6 (67.6 ms a frame), for a windowed
- * run with no --speed and no speed= in zeliard.ini.  Headless runs (--trace, --script,
- * --screenshot, make verify) keep SPEED_DEFAULT. */
-#define SPEED_PLAYER_DEFAULT 4
+#define SPEED_DEFAULT 5                         /* the loader's FF33: 4*5 ticks, 84.5 ms, 11.83 Hz (#133) */
+/* A window with no --speed and no speed= uses the same value.  Headless runs do too.
+ * (#145 had briefly used FF33 4, digit 6, 14.79 Hz; that is a chosen speed, not the default.) */
+#define SPEED_PLAYER_DEFAULT SPEED_DEFAULT
 #define SPEED_DIGIT(ff33) (10 - (ff33))         /* the digit the F9 dialog shows: 9 fastest (FF33 1) .. 0 slowest (FF33 10) */
 #define SPEED_FRAME_MS(ff33) (16.9 * (ff33))    /* 4 * FF33 ticks of 236.7 Hz */
 
