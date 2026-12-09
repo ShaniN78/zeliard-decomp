@@ -265,11 +265,23 @@ int config_load(Config *c, const char *path)
     copy_str(c->path, sizeof c->path, path);
     FILE *f = fopen(path, "rb");
     if (!f) return 0;                           /* absent is fine: defaults */
-    char text[8192];
-    size_t n = fread(text, 1, sizeof text - 1, f);
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return -1; }
+    long sz = ftell(f);
+    if (sz < 0) { fclose(f); return -1; }
+    if (fseek(f, 0, SEEK_SET) != 0) { fclose(f); return -1; }
+    /* The whole file. A fixed 8KB read used to stop before keys the player
+     * had appended after the Windows template's comment block. */
+    if (sz > 1024 * 1024) {
+        fprintf(stderr, "[config] %s is %ld bytes; reading the first 1MB\n", path, sz);
+        sz = 1024 * 1024;
+    }
+    char *text = (char *)malloc((size_t)sz + 1);
+    if (!text) { fclose(f); return -1; }
+    size_t n = fread(text, 1, (size_t)sz, f);
     fclose(f);
     text[n] = 0;
     config_parse(c, text);
+    free(text);
     return 0;
 }
 

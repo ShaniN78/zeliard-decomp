@@ -177,7 +177,8 @@ static void test_paint(void)
     const uint8_t *out = rpg_paint(shot, W, H, &hud);
     ck(out != shot, "the HUD chip is a copy");
     ck(px_is(shot, W, 7, 3, 10, 20, 30), "the source picture is not modified");
-    ck(!px_is(out, W, 7, 3, 10, 20, 30), "the EXP chip draws a glyph");
+    ck(px_is(out, W, 7, 3, 10, 20, 30), "the chip is not in the border zoom crops");
+    ck(!px_is(out, W, 53, 17, 10, 20, 30), "the EXP chip draws inside the zoom window");
 
     RpgView page = {1, 1, 1, &g, &side};
     const uint8_t *pg = rpg_paint(shot, W, H, &page);
@@ -219,17 +220,130 @@ static void test_paint(void)
         png_write_rgb("/opt/cursor/artifacts/rpg-character.png", ppix, DW, DH);
     }
     /* A glyph pixel is a solid scale-by-scale block, not a blend of its neighbours. */
-    const uint8_t *a = hpix + ((size_t)(3 * S) * DW + (7 * S)) * 3;
-    const uint8_t *b = hpix + ((size_t)(3 * S) * DW + (7 * S + S - 1)) * 3;
+    const uint8_t *a = hpix + ((size_t)(17 * S) * DW + (53 * S)) * 3;
+    const uint8_t *b = hpix + ((size_t)(17 * S) * DW + (53 * S + S - 1)) * 3;
     ck(a[0] == b[0] && a[1] == b[1] && a[2] == b[2], "HUD text is integer-scaled");
     free(pagebuf);
     free(big);
+}
+
+/* The player's Windows ini: the shipped comment block, then these keys,
+ * CRLF, and no newline after the last line. None of the earlier keys may
+ * swallow hud_exp / character_page. */
+static const char USER_KEYS[] =
+    "jump_height=6\n"
+    "jump_couple=off\n"
+    "scale=3\n"
+    "fullscreen=0\n"
+    "zoom=1\n"
+    "smooth=0\n"
+    "wide=0\n"
+    "split_step=1\n"
+    "smooth_lock=0\n"
+    "fix_feather=0\n"
+    "fast_talk=0\n"
+    "modern_ui=0\n"
+    "modern_controls=0\n"
+    "legend_hide=1\n"
+    "speed=5\n"
+    "video=mcga\n"
+    "filter=sharp-bilinear\n"
+    "frame_rate=vsync\n"
+    "interpolate=on\n"
+    "parallax=on\n"
+    "parallax_sky=on\n"
+    "aspect=4:3\n"
+    "music=1\n"
+    "sfx=1\n"
+    "speaker=0\n"
+    "audio=adlib\n"
+    "\n"
+    "hud_exp=on\n"
+    "character_page=on";
+
+static char *to_crlf(const char *s, size_t *n_out)
+{
+    size_t n = strlen(s), extra = 0;
+    for (size_t i = 0; i < n; i++) if (s[i] == '\n') extra++;
+    char *o = malloc(n + extra + 1);
+    if (!o) return NULL;
+    size_t w = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (s[i] == '\n') o[w++] = '\r';
+        o[w++] = s[i];
+    }
+    o[w] = 0;
+    if (n_out) *n_out = w;
+    return o;
+}
+
+static void test_user_ini(void)
+{
+    char dir[] = "/tmp/rpginiXXXXXX";
+    ck(mkdtemp(dir) != NULL, "ini temp dir");
+    char path[256];
+    snprintf(path, sizeof path, "%s/zeliard.ini", dir);
+
+    FILE *tmpl = fopen("../packaging/windows/zeliard.ini", "rb");
+    ck(tmpl != NULL, "shipped Windows template");
+    char header[8192];
+    size_t hn = tmpl ? fread(header, 1, sizeof header - 1, tmpl) : 0;
+    if (tmpl) fclose(tmpl);
+    header[hn] = 0;
+    ck(hn > 1000 && hn < sizeof header - 1, "template fits the old 8KB read");
+
+    size_t kn = 0;
+    char *keys = to_crlf(USER_KEYS, &kn);
+    ck(keys != NULL && kn > 0 && keys[kn - 1] != '\n', "user keys have no final newline");
+    FILE *f = fopen(path, "wb");
+    ck(f != NULL, "write user ini");
+    if (f) {
+        /* template is LF; the player's save is CRLF. Mix both, as a hand edit of the zip does. */
+        fwrite(header, 1, hn, f);
+        fputc('\r', f); fputc('\n', f);
+        fwrite(keys, 1, kn, f);          /* ends at character_page=on, no newline */
+        fclose(f);
+    }
+    Config c;
+    ck(config_load(&c, path) == 0, "load the player's file");
+    ck(c.hud_exp == 1, "hud_exp=on survived the template and CRLF");
+    ck(c.character_page == 1, "character_page=on is the last line, with no newline");
+    ck(c.modern_ui == 0 && c.modern_controls == 0, "modern_ui=0 and modern_controls=0 parsed");
+    ck(c.legend_hide == 1 && c.split_step == 1 && c.smooth_lock == 0, "legend, split and lock parsed");
+    ck(strcmp(c.filter, "sharp-bilinear") == 0, "filter=sharp-bilinear parsed");
+    ck(c.music == 1 && strcmp(c.audio, "adlib") == 0, "music=1 and audio=adlib parsed");
+    ck(c.jump_height == 6 && c.zoom == 1 && c.parallax == 1, "jump, zoom and parallax parsed");
+    free(keys);
+
+    /* A [jump] section does not hide a key typed under it. */
+    config_init(&c);
+    config_parse(&c, "[jump]\r\nhud_exp=on\r\ncharacter_page=on");
+    ck(c.hud_exp == 1 && c.character_page == 1, "keys under [jump] still parse");
+
+    /* Longer than the old 8192-byte read: the two keys are past that cut. */
+    snprintf(path, sizeof path, "%s/long.ini", dir);
+    f = fopen(path, "wb");
+    ck(f != NULL, "write the long ini");
+    if (f) {
+        for (int i = 0; i < 400; i++)
+            fputs("# a comment line long enough that the tail used to be cut off\r\n", f);
+        fputs("hud_exp=on\r\ncharacter_page=on", f);   /* no final newline */
+        fclose(f);
+    }
+    ck(config_load(&c, path) == 0, "load the long ini");
+    ck(c.hud_exp == 1 && c.character_page == 1, "keys past 8KB are still read");
+
+    remove(path);
+    snprintf(path, sizeof path, "%s/zeliard.ini", dir);
+    remove(path);
+    rmdir(dir);
 }
 
 int main(void)
 {
     test_tables();
     test_config();
+    test_user_ini();
     test_side_and_save();
     test_paint();
     printf("rpg: %d passed, %d failed\n", passed, failed);
