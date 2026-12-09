@@ -7,7 +7,8 @@
 #include <string.h>
 #include <sys/stat.h>
 
-#define HD_MAX_IMG  4096
+#define HD_MAX_IMG  16384
+#define HD_HASH     32768          /* power of two; open-addressed index of imgs */
 #define HD_MAX_NOTE 8192
 #define HD_SCALE_MAX 6
 
@@ -27,6 +28,8 @@ typedef struct HdNote {
 
 static HdImg imgs[HD_MAX_IMG];
 static int nimg;
+/* hidx[i] is imgs index + 1, or 0 when the slot is empty. */
+static int hidx[HD_HASH];
 static int scale = 1;
 static HdNote notes[HD_MAX_NOTE];
 static int nnote;
@@ -42,23 +45,60 @@ void hd_reset(void)
     nimg = 0;
     scale = 1;
     nnote = 0;
+    memset(hidx, 0, sizeof hidx);
+}
+
+static unsigned hd_hash(int kind, int a, int b)
+{
+    unsigned h = (unsigned)kind * 0x9E3779B1u;
+    h ^= (unsigned)a + 0x9E3779B9u + (h << 6) + (h >> 2);
+    h ^= (unsigned)b + 0x9E3779B9u + (h << 6) + (h >> 2);
+    return h;
+}
+
+static void index_img(int slot)
+{
+    unsigned i = hd_hash(imgs[slot].kind, imgs[slot].a, imgs[slot].b) & (HD_HASH - 1);
+    for (int n = 0; n < HD_HASH; n++) {
+        if (!hidx[i]) { hidx[i] = slot + 1; return; }
+        i = (i + 1) & (HD_HASH - 1);
+    }
 }
 
 static int find_img(int kind, int a, int b)
 {
-    for (int i = 0; i < nimg; i++)
-        if (imgs[i].kind == kind && imgs[i].a == a && imgs[i].b == b) return i;
+    unsigned i = hd_hash(kind, a, b) & (HD_HASH - 1);
+    for (int n = 0; n < HD_HASH; n++) {
+        int slot = hidx[i] - 1;
+        if (!hidx[i]) return -1;
+        if (imgs[slot].kind == kind && imgs[slot].a == a && imgs[slot].b == b) return slot;
+        i = (i + 1) & (HD_HASH - 1);
+    }
     return -1;
 }
 
 void hd_add_rgba(int kind, int a, int b, const uint8_t *rgba, int w, int h, int logical_w)
 {
-    if (!rgba || w <= 0 || h <= 0 || logical_w <= 0 || nimg >= HD_MAX_IMG) return;
+    if (!rgba || w <= 0 || h <= 0 || logical_w <= 0) return;
     int slot = find_img(kind, a, b);
-    if (slot < 0) slot = nimg++;
-    else free(imgs[slot].rgba);
+    int fresh = slot < 0;
+    if (fresh) {
+        if (nimg >= HD_MAX_IMG) {
+            static int warned;
+            if (!warned) {
+                fprintf(stderr, "[hd] replacement limit is %d; further cells are dropped\n", HD_MAX_IMG);
+                warned = 1;
+            }
+            return;
+        }
+        slot = nimg++;
+    }
     uint8_t *copy = (uint8_t *)malloc((size_t)w * (size_t)h * 4);
-    if (!copy) { if (slot == nimg - 1) nimg--; return; }
+    if (!copy) {
+        if (fresh) nimg--;
+        return;
+    }
+    if (!fresh) free(imgs[slot].rgba);
     memcpy(copy, rgba, (size_t)w * (size_t)h * 4);
     imgs[slot].kind = kind;
     imgs[slot].a = a;
@@ -67,6 +107,7 @@ void hd_add_rgba(int kind, int a, int b, const uint8_t *rgba, int w, int h, int 
     imgs[slot].h = h;
     imgs[slot].logical_w = logical_w;
     imgs[slot].rgba = copy;
+    if (fresh) index_img(slot);
     int s = w / logical_w;
     if (s < 1) s = 1;
     if (s > HD_SCALE_MAX) s = HD_SCALE_MAX;
