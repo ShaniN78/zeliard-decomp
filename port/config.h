@@ -62,6 +62,9 @@ typedef struct Config {
     int  speed;                         /* the game speed, FF33 1..10 as --speed (F9 digit = 10 - speed); -1 = unset (FF33 4, digit 6, #145) */
     char aspect[CONFIG_STR_MAX];        /* 4:3 / 1:1; "" = unset */
     int  music;                         /* F1 state; -1 = unset, 0 = off, 1 = on */
+    char music_engine[CONFIG_STR_MAX]; /* opl / midi / midi-native; "" = unset (auto) */
+    char music_soundfont[CONFIG_PATH_MAX]; /* path to a .sf2; "" = search the usual names */
+    char music_map[CONFIG_PATH_MAX];    /* GM override table; "" = built-in MT-32 map */
     int  sfx;                           /* F2 state; -1 = unset */
     int  speaker;                       /* 1 = PC speaker, 0 = AdLib; -1 = unset (older files; `audio` wins) */
     char audio[CONFIG_STR_MAX];         /* sound back end: adlib / speaker / tandy; "" = unset */

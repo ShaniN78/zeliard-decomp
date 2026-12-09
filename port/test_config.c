@@ -97,6 +97,49 @@ static void t_bad(void)
     ck(d.scale == 2, "CRLF line endings");
 }
 
+static void t_music_engine(void)
+{
+    printf("music engine    ");
+    Config c; config_init(&c);
+    ck(config_set(&c, "music", "midi") == 1, "music=midi is accepted");
+    ck(!strcmp(c.music_engine, "midi") && c.music == -1, "music=midi selects the engine and leaves F1 unset");
+    config_init(&c);
+    ck(config_set(&c, "music", "0") == 1 && c.music == 0 && !c.music_engine[0], "music=0 is still the F1 mute");
+    config_init(&c);
+    ck(config_set(&c, "music", "on") == 1 && c.music == 1, "music=on is still F1 on");
+    config_init(&c);
+    ck(config_set(&c, "music", "midi-native") == 1 && !strcmp(c.music_engine, "midi-native"), "midi-native");
+    ck(config_set(&c, "music", "opl") == 1 && !strcmp(c.music_engine, "opl"), "opl");
+    config_init(&c);
+    ck(config_set(&c, "music", "nope") == 0 && c.music == -1 && !c.music_engine[0], "an unknown music value is rejected");
+    config_init(&c);
+    ck(config_set(&c, "music_soundfont", "/snd/GeneralUser-GS.sf2") == 1, "soundfont path");
+    ck(!strcmp(c.music_soundfont, "/snd/GeneralUser-GS.sf2"), "soundfont kept");
+    ck(config_set(&c, "music_map", "music_gm.map") == 1 && !strcmp(c.music_map, "music_gm.map"), "map path");
+    ck(config_set(&c, "music_engine", "midi") == 1 && !strcmp(c.music_engine, "midi"), "music_engine alias");
+    config_init(&c);
+    config_parse(&c, "music=1\nmusic=midi\n");
+    ck(c.music == 1 && !strcmp(c.music_engine, "midi"), "F1 and the engine can both be set");
+    {
+        char out[512];
+        Config e; config_init(&e);
+        snprintf(e.music_engine, sizeof e.music_engine, "midi");
+        config_render(&e, out, sizeof out);
+        ck(strstr(out, "music=midi\n") != NULL, "an engine with no F1 line is written as music=midi");
+        config_init(&e);
+        e.music = 1;
+        snprintf(e.music_engine, sizeof e.music_engine, "opl");
+        snprintf(e.music_soundfont, sizeof e.music_soundfont, "a.sf2");
+        config_render(&e, out, sizeof out);
+        ck(strstr(out, "music=1\n") && strstr(out, "music_engine=opl\n") && strstr(out, "music_soundfont=a.sf2\n"),
+           "F1 and the engine round-trip on different keys");
+        Config back; config_init(&back);
+        config_parse(&back, out);
+        ck(back.music == 1 && !strcmp(back.music_engine, "opl") && !strcmp(back.music_soundfont, "a.sf2"),
+           "the written file parses back");
+    }
+}
+
 static void t_bools(void)
 {
     printf("bool spellings  ");
@@ -1007,6 +1050,7 @@ int main(void)
     t_parse();     printf("ok\n");
     t_bad();       printf("ok\n");
     t_bools();     printf("ok\n");
+    t_music_engine(); printf("ok\n");
     t_roundtrip(); printf("ok\n");
     t_save();      printf("ok\n");
     t_paths();     printf("ok\n");

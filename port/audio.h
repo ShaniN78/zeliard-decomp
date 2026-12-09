@@ -10,6 +10,7 @@
  * deterministic. */
 #ifndef ZEL_AUDIO_H
 #define ZEL_AUDIO_H
+#include "midimusic.h"
 #include <stdint.h>
 #include <stddef.h>
 
@@ -20,6 +21,11 @@ enum { AUDIO_ADLIB = 0, AUDIO_SPEAKER = 1, AUDIO_TANDY = 2 };
  * --dump-audio path).  Returns 0 when audio is running. */
 int  audio_init(const char *dir, int backend, int want_sdl);
 void audio_shutdown(void);
+/* Music renderer for the next audio_init.  engine is MUS_OPL, MUS_MIDI,
+ * MUS_NATIVE or MUS_AUTO (midi when `sf` or a soundfont in `dirs` exists).
+ * `dirs` are the hd/mods roots; overrides are <dir>/music/<song>.ogg|.mid. */
+void audio_set_music(int engine, const char *sf, const char *map,
+                     const char *const *dirs, int ndirs);
 int  audio_active(void);
 const char *audio_backend_name(void);
 /* the spellings used by --audio and the `audio=` ini key: adlib speaker tandy (also pcjr, pc-speaker, opl2).

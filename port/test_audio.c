@@ -13,9 +13,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include "sar.h"
 #include "msd.h"
+#include "midimusic.h"
+#include "musout.h"
 #include "opl2.h"
 #include "sn76496.h"
 #include "audio.h"
@@ -1180,15 +1183,184 @@ static void t_sfx_pace(void)
     }
 }
 
+/* A one-bar Roland score: C4, tempo byte 0x7D (E0 82, stored inverted),
+ * program 0, then a jump back to the start.  Layout is docs/MUSIC.md §5. */
+static size_t synth_blob(uint8_t *b, int with_sync)
+{
+    int p = 0x80;
+    memset(b, 0, 256);
+    b[0] = 0x40; b[2] = 0x50;                 /* note tables, duration tables */
+    b[4] = 0; b[5] = 0x80;                    /* part 0, MIDI channel 0, track */
+    for (int i = 1; i < 9; i++) { b[4 + 3 * i] = (uint8_t)i; b[5 + 3 * i] = 0x70; }
+    b[4 + 3 * 8] = 9;                         /* part 8 on channel 10 */
+    b[0x40] = 60;
+    for (int i = 1; i < 16; i++) b[0x40 + i] = 0x80;
+    b[0x50] = 24; b[0x51] = 20;               /* quarter note, gate 20 */
+    b[0x70] = 0xFF;
+    b[p++] = 0xE9; b[p++] = 0;
+    b[p++] = 0xF0; b[p++] = 0;
+    b[p++] = 0xE6; b[p++] = 0;
+    b[p++] = 0xE5; b[p++] = 100;
+    b[p++] = 0xE2; b[p++] = 96;
+    if (with_sync) { b[p++] = 0xF1; b[p++] = 0; }
+    b[p++] = 0xE0; b[p++] = 0x82;
+    b[p++] = 0x00;
+    b[p++] = 0xFB; b[p++] = 0x80; b[p++] = 0x00;
+    return (size_t)p;
+}
+
+static void t_midi(void)
+{
+    uint8_t blob[256];
+    size_t n = synth_blob(blob, 0);
+    GmMap map;
+    MtPlayer p;
+    int on_tick = -1, off_tick = -1, tempo_at_note = -1;
+    char dir[] = "/tmp/zelmidiXXXXXX";
+    char path[128], mapfile[128];
+    float rms = 0;
+    gm_map_init(&map);
+    CHECK(mus_engine_by_name("opl") == MUS_OPL, "opl");
+    CHECK(mus_engine_by_name("midi") == MUS_MIDI, "midi");
+    CHECK(mus_engine_by_name("midi-native") == MUS_NATIVE, "midi-native");
+    CHECK(mus_engine_by_name("nope") == -1, "unknown engine");
+    CHECK(mt_valid(blob, n), "synthetic blob A is a Roland score");
+    CHECK(!mt_valid(blob, 8), "a short buffer is not");
+    mt_init(&p);
+    CHECK(mt_start(&p, blob, n, &map, "zopn") == 0, "start");
+    CHECK(p.tempo == 0x7F, "tempo starts at the driver default");
+    for (int t = 0; t < 80 && on_tick < 0; t++) {
+        p.tick = t;
+        mt_score_tick(&p);
+        for (int i = 0; i < p.ch[0].ns; i++) if (p.ch[0].sound[i] == 60) { on_tick = t; tempo_at_note = p.tempo; break; }
+    }
+    CHECK(on_tick == 0, "the note is sounding after the first score tick (got %d)", on_tick);
+    CHECK(p.tempo == 0x7D, "E0 82 is tempo 0x7D (stored inverted)");
+    CHECK(tempo_at_note == 0x7D, "tempo is in force for that note");
+    CHECK(p.ch[0].program == 0, "E6 0 selected MT-32 preset 0");
+    CHECK(p.ch[0].vel == 96 && p.ch[0].volume == 100, "velocity and CC7 volume");
+    /* gate 20: the note releases on the tick whose countdown hits 0 */
+    mt_init(&p);
+    mt_start(&p, blob, n, &map, "zopn");
+    for (int t = 0; t < 40; t++) {
+        int before = p.ch[0].ns;
+        p.tick = t;
+        mt_score_tick(&p);
+        if (before && !p.ch[0].ns) { off_tick = t; break; }
+    }
+    CHECK(off_tick == 20, "gate 20 releases on tick 20 (got %d)", off_tick);
+    /* one quarter (24 ticks) and the jump returns to the same state */
+    {
+        int32_t a[240], b[240];
+        int wa, wb, back = -1;
+        mt_init(&p);
+        mt_start(&p, blob, n, &map, "zopn");
+        p.tick = 0;
+        mt_score_tick(&p);
+        wa = mt_state(&p, a, 240);
+        for (int t = 1; t < 80; t++) {
+            p.tick = t;
+            mt_score_tick(&p);
+            wb = mt_state(&p, b, 240);
+            if (wb == wa && !memcmp(a, b, (size_t)wa * sizeof(int32_t))) { back = t; break; }
+        }
+        CHECK(back == 24, "the FB jump repeats the machine state after one quarter (got %d)", back);
+    }
+    /* driver clock: 256-T score ticks per 256 driver ticks */
+    mt_init(&p);
+    mt_start(&p, blob, n, &map, "zopn");
+    p.tempo = 0x7D;                 /* the score's E0 sets the same value on its first tick */
+    p.score_ticks = 0;
+    for (int i = 0; i < 256; i++) mt_driver_tick(&p);
+    CHECK(p.score_ticks == 256 - 0x7D, "tempo 0x7D advances %d score ticks in 256 driver ticks (got %d)", 256 - 0x7D, p.score_ticks);
+    CHECK((int)(msd_us_per_quarter(0x7D) + 0.5) == (int)(24.0 * 1e6 / msd_score_hz(0x7D) + 0.5),
+          "quarter length matches the OPL driver's formula");
+    /* F1 bumps FF21, the byte the ending waits on */
+    n = synth_blob(blob, 1);
+    mt_init(&p);
+    mt_start(&p, blob, n, &map, "zend");
+    p.tick = 0;
+    mt_score_tick(&p);
+    CHECK(p.sync[0] == 1, "F1 increments sync 0 (got %d)", p.sync[0]);
+    /* fade: every driver tick at rate 1, stop on the add that would pass 255 */
+    p.sync[3] = 1; p.fade_wait = 1; p.stopped = 0;
+    for (int i = 0; i < 63; i++) mt_driver_tick(&p);
+    CHECK(!p.stopped && p.sync[4] == 252, "63 fade steps reach 252 (stopped %d level %d)", p.stopped, p.sync[4]);
+    mt_driver_tick(&p);
+    CHECK(p.stopped == 0xFF && p.sync[4] == 0xFF, "the 64th step stops the driver");
+    /* per-song GM override, then a file */
+    {
+        FILE *f;
+        snprintf(mapfile, sizeof mapfile, "/tmp/zel_gm.map");
+        f = fopen(mapfile, "w");
+        CHECK(f != NULL, "map file");
+        if (f) { fputs("mt32 0 40\nsong zopn 0 12\n", f); fclose(f); }
+        CHECK(gm_map_load(&map, mapfile) == 0, "map loads");
+        CHECK(map.mt32[0] == 40, "mt32 0 -> GM 40");
+        CHECK(gm_mt32_program(&map, "zopn", 0, 0) == 12, "the song line wins");
+        CHECK(gm_mt32_program(&map, "mus1", 0, 0) == 40, "other songs use the mt32 line");
+        CHECK(gm_mt32_program(&map, "mus1", 9, 5) == 0, "drums stay program 0");
+    }
+    {
+        uint8_t patch[15];
+        memset(patch, 0, sizeof patch);
+        patch[7] = 0x20; patch[13] = 0x20; patch[14] = 1;   /* sustaining, sustain level 2, additive */
+        CHECK(gm_program_for_opl(patch, 40) == 39, "low sustaining additive patch -> synth bass 2");
+        CHECK(gm_program_for_opl(patch, 60) == 80, "the same patch up high -> square lead");
+        map.opl[3] = 33;
+        CHECK(gm_opl_program(&map, "mus5", 1, 3, patch, 60) == 33, "opl 3 in the map replaces the heuristic");
+        map.song[gm_song_index("mus5")][1] = 56;
+        CHECK(gm_opl_program(&map, "mus5", 1, 3, patch, 60) == 56, "a per-song channel wins over opl N");
+    }
+    CHECK(mkdtemp(dir) != NULL, "temp dir");
+    snprintf(path, sizeof path, "%s/zopn.mid", dir);
+    n = synth_blob(blob, 0);
+    CHECK(mt_export(blob, n, &map, "zopn", path) == 0, "export");
+    {
+        int ppq = 0, loop = 0, note = midi_file_first_note(path, &ppq, &loop);
+        CHECK(ppq == 24, "PPQ 24 (got %d)", ppq);
+        CHECK(loop == 1, "loop markers");
+        CHECK(note == 60, "exported note is C4 (got %d)", note);
+        FILE *f = fopen(path, "rb");
+        char mag[4] = {0};
+        if (f) { fread(mag, 1, 4, f); fclose(f); }
+        CHECK(!memcmp(mag, "MThd", 4), "MThd");
+    }
+    /* override: ogg is preferred to mid when both are present */
+    {
+        char music[160], ogg[180], mid[180], found[256];
+        const char *roots[1];
+        snprintf(music, sizeof music, "%s/music", dir);
+        CHECK(mkdir(music, 0777) == 0, "music dir");
+        snprintf(ogg, sizeof ogg, "%s/zopn.ogg", music);
+        snprintf(mid, sizeof mid, "%s/zopn.mid", music);
+        FILE *f = fopen(ogg, "wb"); if (f) { fputs("x", f); fclose(f); }
+        f = fopen(mid, "wb"); if (f) { fputs("MThd", f); fclose(f); }
+        roots[0] = dir;
+        CHECK(mus_find_override("zopn", roots, 1, found, sizeof found) == 1, "override found");
+        CHECK(strstr(found, ".ogg") != NULL, "ogg wins over mid (%s)", found);
+        remove(ogg);
+        CHECK(mus_find_override("zopn", roots, 1, found, sizeof found) == 1, "mid remains");
+        CHECK(strstr(found, ".mid") != NULL, "mid (%s)", found);
+        CHECK(mus_find_override("nope", roots, 1, found, sizeof found) == 0, "missing song");
+    }
+    CHECK(mus_selftest(&rms) == 0, "TinySoundFont renders the test soundfont (rms %g)", rms);
+    CHECK(rms > 0.02f, "the note is audible (rms %g)", rms);
+    CHECK(ogg_open("/tmp/zel_not_an_ogg") == NULL, "a missing ogg is ignored");
+}
+
 int main(int argc, char **argv)
 {
     const char *dir = argc > 1 ? argv[1] : "../zeliard";
     G_DIR = dir;
     size_t len;
-    uint8_t *probe = sar_load(dir, 2, 85, 1, &len);
+    uint8_t *probe;
+    t_midi();
+    probe = sar_load(dir, 2, 85, 1, &len);
     if (!probe) {
-        fprintf(stderr, "  (ZELRES3.SAR not available in %s: skipping the audio checks)\n", dir);
-        return 0;
+        fprintf(stderr, "  (ZELRES3.SAR not available in %s: skipping the data-backed audio checks)\n", dir);
+        fprintf(stderr, "%d checks, %d failures\n", checks, fails);
+        return fails ? 1 : 0;
     }
     free(probe);
     struct { const char *name; void (*fn)(void); } tests[] = {

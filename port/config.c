@@ -125,7 +125,15 @@ int config_set(Config *c, const char *key, const char *val)
     if (!strcmp(key, "hd"))             { copy_str(c->hd, sizeof c->hd, val); return 1; }
     if (!strcmp(key, "mods"))           { copy_str(c->mods, sizeof c->mods, val); return 1; }
     if (!strcmp(key, "aspect"))         { copy_str(c->aspect, sizeof c->aspect, val); return 1; }
-    if (!strcmp(key, "music"))          { int v; if (!parse_bool(val, &v)) return 0; c->music = v; return 1; }
+    if (!strcmp(key, "music") || !strcmp(key, "music_engine")) {
+        if (!strcmp(val, "opl") || !strcmp(val, "midi") || !strcmp(val, "midi-native")) {
+            copy_str(c->music_engine, sizeof c->music_engine, val); return 1;
+        }
+        if (!strcmp(key, "music_engine")) return 0;
+        int v; if (!parse_bool(val, &v)) return 0; c->music = v; return 1;
+    }
+    if (!strcmp(key, "music_soundfont")) { copy_str(c->music_soundfont, sizeof c->music_soundfont, val); return 1; }
+    if (!strcmp(key, "music_map"))      { copy_str(c->music_map, sizeof c->music_map, val); return 1; }
     if (!strcmp(key, "sfx"))            { int v; if (!parse_bool(val, &v)) return 0; c->sfx = v; return 1; }
     if (!strcmp(key, "audio"))          { copy_str(c->audio, sizeof c->audio, val); return 1; }
     if (!strcmp(key, "speaker"))        { int v; if (!parse_bool(val, &v)) return 0; c->speaker = v; return 1; }
@@ -217,6 +225,10 @@ void config_render(const Config *c, char *out, size_t n)
     if (c->mods[0])     EMIT("mods=%s\n", c->mods);
     if (c->aspect[0])   EMIT("aspect=%s\n", c->aspect);
     if (c->music >= 0)  EMIT("music=%d\n", c->music);
+    else if (c->music_engine[0]) EMIT("music=%s\n", c->music_engine);
+    if (c->music >= 0 && c->music_engine[0]) EMIT("music_engine=%s\n", c->music_engine);
+    if (c->music_soundfont[0]) EMIT("music_soundfont=%s\n", c->music_soundfont);
+    if (c->music_map[0]) EMIT("music_map=%s\n", c->music_map);
     if (c->sfx >= 0)    EMIT("sfx=%d\n", c->sfx);
     if (c->speaker >= 0) EMIT("speaker=%d\n", c->speaker);
     if (c->audio[0])    EMIT("audio=%s\n", c->audio);
