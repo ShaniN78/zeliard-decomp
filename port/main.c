@@ -32,6 +32,7 @@
 #include "hd.h"
 #include "smooth.h"
 #include "interp.h"                     /* display-rate interpolation; the logic clock is unchanged */
+#include "parallax.h"
 #include "fclock.h"                     /* #161: the native builds' display frame clock */
 #include "mapview.h"
 #include "restore.h"
@@ -2630,6 +2631,10 @@ static const uint8_t *finish_rgb(const App *a, const uint8_t *rgb, int *w, int *
 static void tex_upload(App *a, const uint8_t *rgb, int w, int h)
 {
     rgb = finish_rgb(a, rgb, &w, &h);
+    {
+        const uint8_t *px = parallax_composite(rgb, w, h);
+        if (px) rgb = px;
+    }
     if (!a->tex || a->tex_w != w || a->tex_h != h) {
         if (a->tex) SDL_DestroyTexture(a->tex);
         a->tex = SDL_CreateTexture(a->ren, SDL_PIXELFORMAT_RGB24, SDL_TEXTUREACCESS_STREAMING, w, h);
@@ -3798,6 +3803,25 @@ static void split_out(App *a, const uint8_t *full, int w, int h, int have_bg, co
     else sb.ok = 0;
 }
 
+/* The visual camera, in source pixels.  so->w* is the integer remainder of the
+ * display lerp; the pen is the fraction the cell blitter could not place. */
+static void parallax_arm_view(const uint8_t *fb, int kind, int scene, const char *cave,
+                              const SmoothOfs *so, double scroll_x, double scroll_y,
+                              int rw, int rh)
+{
+    double fx = 0, fy = 0;
+    interp_pen(IPEN_WORLD, 0, &fx, &fy);
+    double camx = scroll_x - ((so && so->active) ? so->wx : 0) - fx;
+    double camy = scroll_y - ((so && so->active) ? so->wy : 0) - fy;
+    double ts = smooth_now_ms() / 1000.0;
+    if (kind == PARALLAX_CAVE)
+        parallax_arm_cave(fb, FB_W, FB_H, cave, camx, camy, ts,
+                          PARALLAX_SRC_X, PARALLAX_SRC_Y, rw, rh);
+    else
+        parallax_arm(fb, FB_W, FB_H, kind, scene, camx, camy, ts,
+                     PARALLAX_SRC_X, PARALLAX_SRC_Y, rw, rh);
+}
+
 static void cavern_draw(App *a, Game *g, const SmoothOfs *so)
 {
     a->sm_drawn_ts = vs_slot(a);
@@ -3805,6 +3829,7 @@ static void cavern_draw(App *a, Game *g, const SmoothOfs *so)
     const int rec = a->split == SPLIT_SPRITES && a->disp_ms > 0 && !(so && so->active) && split_scene(g) && split_alloc();
     const int wipe = a->split == SPLIT_WIPE && a->disp_ms > 0 && !(so && so->active) && split_scene(g) && split_alloc();   /* #161 */
     if (wide_now(a, g)) {
+        parallax_arm(NULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);   /* the wide frame is not the 320x200 window */
         int w, h;
         if (rec) {
             render_set_bg_only(1);
@@ -3819,6 +3844,14 @@ static void cavern_draw(App *a, Game *g, const SmoothOfs *so)
         a->wide_dirty = 0;
         return;
     }
+    int cave_ok = g->map && !g->status && !g->tear && !g->dsv_pic && !g->walk_in
+               && !g->encounter_frames && !g->fade_card && !g->dissolve;
+    if (cave_ok)
+        parallax_arm_view(a->fb, PARALLAX_CAVE, 0, g->map->name, so,
+                          g->scroll_col * 8.0, (g->scroll_row & 63) * 8.0,
+                          PARALLAX_VIEW_W, PARALLAX_CAVE_H);
+    else
+        parallax_arm(NULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     int vw, vh;
     if (rec) {
         render_set_bg_only(1);
@@ -3851,6 +3884,12 @@ static void town_draw(App *a, Town *t, const SmoothOfs *so)
     a->sm_drawn_ts = vs_slot(a);
     /* split step (#143): the street's scenery pass first, as in cavern_draw */
     const int plain = a->disp_ms > 0 && !(so && so->active) && !t->status && !t->shop && !t->dsv_pic && !t->dissolve;
+    int town_ok = t->map && !t->status && !t->shop && !t->dsv_pic && !t->dissolve;
+    if (town_ok)
+        parallax_arm_view(a->fb, PARALLAX_TOWN, t->map->index, NULL, so,
+                          t->scroll_col * 8.0, 0, PARALLAX_VIEW_W, PARALLAX_TOWN_H);
+    else
+        parallax_arm(NULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     const int rec = a->split == SPLIT_SPRITES && plain && split_alloc();
     const int wipe = a->split == SPLIT_WIPE && plain && split_alloc();           /* #161 */
     int vw, vh;
@@ -4284,6 +4323,7 @@ static void config_capture(Config *c, const App *a, const char *dir, int backend
     c->frame_rate_mode = a->fr_mode;
     c->frame_rate_hz = a->fr_hz;
     c->interpolate = a->fr_mode == FR_ORIGINAL ? 0 : (a->interpolate ? 1 : 0);
+    c->parallax = parallax_enabled() ? 1 : 0;
     c->jump_height = a->jump_height;
     c->fall_speed = a->fall_speed;
     c->jump_shoes = a->jump_shoes;
@@ -4836,20 +4876,21 @@ int main(int argc, char **argv)
                     a.fall_speed < 1 ? 1 : a.fall_speed, a.jump_shoes == 0 ? "off" : "on", couple);
     }
     hd_reset();
-    if (a.hd_dir) hd_load(a.hd_dir);
-    if (!a.headless && cfg.mods[0]) hd_load(cfg.mods);
+    if (!a.headless) parallax_set_enabled(cfg.parallax != 0);   /* unset or on: draw a set when one exists */
+    if (a.hd_dir) { hd_load(a.hd_dir); if (!a.headless) parallax_scan(a.hd_dir); }
+    if (!a.headless && cfg.mods[0]) { hd_load(cfg.mods); parallax_scan(cfg.mods); }
     {
         char beside[CONFIG_PATH_MAX];
         const char *ex = shell_exe_dir();
         if (ex && *ex) {
-            snprintf(beside, sizeof beside, "%s/hd", ex); hd_load(beside);
-            snprintf(beside, sizeof beside, "%s/mods", ex); hd_load(beside);
+            snprintf(beside, sizeof beside, "%s/hd", ex); hd_load(beside); if (!a.headless) parallax_scan(beside);
+            snprintf(beside, sizeof beside, "%s/mods", ex); hd_load(beside); if (!a.headless) parallax_scan(beside);
         }
-        snprintf(beside, sizeof beside, "%s/hd", gdir); hd_load(beside);
-        snprintf(beside, sizeof beside, "%s/mods", gdir); hd_load(beside);
+        snprintf(beside, sizeof beside, "%s/hd", gdir); hd_load(beside); if (!a.headless) parallax_scan(beside);
+        snprintf(beside, sizeof beside, "%s/mods", gdir); hd_load(beside); if (!a.headless) parallax_scan(beside);
     }
-    hd_load("hd");
-    hd_load("mods");
+    hd_load("hd"); if (!a.headless) parallax_scan("hd");
+    hd_load("mods"); if (!a.headless) parallax_scan("mods");
     if (a.upscale > UPSCALE_NONE)
         fprintf(stderr, "[video] upscale: %s\n", upscale_name(a.upscale));
     if (a.video == VID_MCGA)

@@ -1,0 +1,149 @@
+/* parallax.h — multi-layer backgrounds behind the town and cavern.
+ *
+ * Presentation only.  Nothing here steps the simulation, reads input, or
+ * advances the RNG.  Scroll is taken from the interpolated camera (the same
+ * numbers the display lerp already computed) plus an autoscroll that uses
+ * wall-clock time.  A scene change uses the new camera immediately.
+ *
+ * Art lives under the HD folder, not in this repository:
+ *   parallax/town/<id>/layers.ini
+ *   parallax/cave/<id>/layers.ini
+ * <id> is the map index (0..9), the file stem (mrmp), the place name
+ * (muralla), or "default".  A specific folder wins over default.  See
+ * parallax_town() for the ten towns.  Shop-table ids are not folder names:
+ * Felishika's Castle and Muralla Town both use shop id 1.
+ *
+ * The backdrop window is the same rectangle for every town.  Outdoor towns
+ * (ympd) fill it with one mountain panorama.  Underground towns (ckpd) used
+ * the top 16 source rows as the far strip and the lower 72 as the ceiling.
+ * Both are replaced together.  The near strips at y142 and y150, and the
+ * town tiles, stay on top.  A cavern layer shows through cell 0 only.
+ */
+#ifndef ZEL_PARALLAX_H
+#define ZEL_PARALLAX_H
+#include <stdint.h>
+
+#define PARALLAX_LAYERS 8
+#define PARALLAX_TOWNS  10
+
+/* Source pixels of the 320x200 MCGA frame. */
+#define PARALLAX_SRC_X 48
+#define PARALLAX_SRC_Y 14
+#define PARALLAX_VIEW_W 224
+/* Town backdrop: rows 14..101, the ympd panorama and the ckpd far strip plus
+ * ceiling.  88 rows.  Near ground strips start at y142 and are not part of it. */
+#define PARALLAX_TOWN_H 88
+#define PARALLAX_TOWN_FAR_H 16     /* ckpd's far strip, the top of that window */
+#define PARALLAX_TOWN_CEIL_H 72    /* ckpd's ceiling, y30..101 */
+/* Cavern playfield: rows 14..157. */
+#define PARALLAX_CAVE_H 144
+#define PARALLAX_AUTHOR_SCALE 4    /* the scale layers.ini art is drawn at, unless scale= says otherwise */
+
+enum { PARALLAX_NONE = 0, PARALLAX_TOWN = 1, PARALLAX_CAVE = 2 };
+enum { PARALLAX_BLEND_NORMAL = 0, PARALLAX_BLEND_ADD = 1 };
+
+typedef struct ParallaxTown {
+    int index;                  /* 0 cmap .. 9 esmp */
+    int shop_id;                /* map [C006]; castle and Muralla are both 1 */
+    int underground;            /* town_flags bit 0: ckpd, not ympd */
+    int width;                  /* map columns */
+    const char *stem;           /* cmap, mrmp, ... */
+    const char *name;           /* folder name: castle, muralla, ... */
+    const char *title;          /* "Muralla Town" */
+} ParallaxTown;
+
+/* index 0..9, or -1. */
+const ParallaxTown *parallax_town(int index);
+/* stem or place name, case-insensitive.  NULL if it is not one of the ten. */
+const ParallaxTown *parallax_town_by_name(const char *name);
+/* Ground travel across the whole town: (width - 36) * 8 source pixels.
+ * scroll_col runs 0 .. width-36.  A factor-1 layer that should not repeat
+ * needs at least PARALLAX_VIEW_W + this many source pixels. */
+int parallax_town_scroll_px(const ParallaxTown *t);
+
+typedef struct ParallaxLayer {
+    char file[256];
+    double factor;              /* 0 = fixed to the screen, 1 = the ground's scroll */
+    double factor_y;
+    int y;                      /* output-pixel offset of the layer inside the window */
+    int repeat_x;               /* 1 = tile horizontally */
+    double autoscroll;          /* output pixels per second, added on top of the scroll */
+    int alpha;                  /* 0..255 */
+    int blend;                  /* PARALLAX_BLEND_* */
+    int author_scale;           /* PNG pixels per source pixel; default 4 */
+    uint8_t *rgba;
+    int w, h;
+} ParallaxLayer;
+
+typedef struct ParallaxSet {
+    int kind;                   /* PARALLAX_TOWN or PARALLAX_CAVE */
+    char id[32];                /* the folder name it was loaded from */
+    int n;
+    ParallaxLayer layer[PARALLAX_LAYERS];
+} ParallaxSet;
+
+/* 1 when the original backdrop (and the far strip) should not be drawn.
+ * Near strips and tiles are unaffected.  Off, or a set with no layers, keeps
+ * the original picture. */
+int  parallax_suppress(int enabled, int layers);
+
+/* Parse a layers.ini body.  Layers are listed back to front, one [layer]
+ * section each.  Returns the number of layers, or -1 if the text is empty
+ * of sections.  Pixels are not loaded. */
+int  parallax_parse(ParallaxSet *s, const char *text);
+
+/* Give layer i pixels (copied).  w/h must be positive. */
+int  parallax_layer_rgba(ParallaxSet *s, int i, const uint8_t *rgba, int w, int h);
+
+void parallax_set_free(ParallaxSet *s);
+
+/* Horizontal position in the layer's PNG.
+ *   png = (view_local_out + cam_src * factor * present_scale + autoscroll * seconds)
+ *         * author_scale / present_scale
+ * repeat wraps into [0, layer_w).  Without repeat, a position outside the
+ * image returns -1 (the caller leaves the pixel). */
+double parallax_png_x(double view_local_out, double cam_src, double factor,
+                      double autoscroll, double seconds,
+                      int present_scale, int author_scale);
+int    parallax_wrap(int x, int w);
+
+/* The camera a layer should follow.  A scene change returns curr, not a blend
+ * of prev and curr.  Otherwise curr + (prev - curr) * (1 - alpha), the same
+ * direction as the display lerp (alpha 0 is the previous camera). */
+double parallax_camera(int prev_scene, int curr_scene, double prev_cam, double curr_cam, double alpha);
+
+/* Load every parallax/<town|cave>/<id>/layers.ini under `root` (the HD folder).
+ * A missing folder is not an error.  Specific ids replace a previous load of
+ * the same id.  Returns how many layer files were read. */
+int  parallax_scan(const char *root);
+void parallax_reset(void);
+/* 1 = draw when a set exists (the default).  0 = never draw, original art stays. */
+void parallax_set_enabled(int on);
+int  parallax_enabled(void);
+
+/* The set for this town index or cave name (mp10), or the default set, or NULL. */
+const ParallaxSet *parallax_for_town(int index);
+const ParallaxSet *parallax_for_cave(const char *map_name);
+
+/* Remember the indexed frame the next composite should punch holes through.
+ * kind is PARALLAX_TOWN or PARALLAX_CAVE.  cam_* are source pixels of the
+ * visual camera (already interpolated, already snapped on a scene change).
+ * The rectangle is in that frame's pixels.  A NULL indexed pointer disarms. */
+void parallax_arm(const uint8_t *indexed, int sw, int sh, int kind, int scene,
+                  double cam_x, double cam_y, double time_s,
+                  int rx, int ry, int rw, int rh);
+/* As parallax_arm for a cavern, chosen by the map's name ("MP10").  No set
+ * disarms, so the black cells stay black. */
+void parallax_arm_cave(const uint8_t *indexed, int sw, int sh, const char *map_name,
+                       double cam_x, double cam_y, double time_s,
+                       int rx, int ry, int rw, int rh);
+/* 1 while a town set is armed.  town_render reads this and skips the panorama
+ * and the far strip.  The near strips are not its concern. */
+int  parallax_hides_backdrop(void);
+
+/* Paint armed layers into an output RGB buffer, only where the indexed pixel
+ * is a hole (0) inside the window.  Returns rgb when there is nothing to do,
+ * otherwise a buffer owned here. */
+const uint8_t *parallax_composite(const uint8_t *rgb, int dw, int dh);
+
+#endif

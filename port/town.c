@@ -6,6 +6,7 @@
 #include "town.h"
 #include "hd.h"
 #include "interp.h"
+#include "parallax.h"
 #include "audio.h"
 #include "sar.h"
 #include "render.h"
@@ -1161,7 +1162,8 @@ static void blit_cell8(uint8_t *fb, const Cell8 *c, const uint8_t sky[8][8],
             if (xx < 48 || xx >= 48 + 224) continue;
             uint8_t v;
             if (sky && sky[r][k])
-                v = (bd && bd->loaded) ? bd->back[yy * FB_W + xx] : SKY_IDX;
+                v = parallax_hides_backdrop() ? 0
+                  : (bd && bd->loaded) ? bd->back[yy * FB_W + xx] : SKY_IDX;
             else v = c->px[r][k];
             fb[yy * FB_W + xx] = v;
         }
@@ -1264,11 +1266,15 @@ void town_render(uint8_t *fb, const Town *t)
     }
     const TownBackdrop *bd = (t->back && t->back->loaded) ? t->back : NULL;
     if (bd) {
-        for (int y = bd->back_y0; y < bd->back_y1 && y < TOWN_Y; y++)
-            memcpy(fb + y * FB_W + 48, bd->back + y * FB_W + 48, 224);
         int f0 = s_sm ? s_sm->fx[0] : 0, f1 = s_sm ? s_sm->fx[1] : 0, f2 = s_sm ? s_sm->fx[2] : 0;
-        if (bd->has_far) blit_strip(fb, bd->far14, 16, 14, -t->back_steps * 4 + f0);
-        else for (int y = 14; y < bd->back_y0; y++) memset(fb + y * FB_W + 48, 0, 224);
+        /* A loaded parallax set replaces the panorama and the far strip.  The
+         * near strips at y142 and y150 still scroll on top of it. */
+        if (!parallax_hides_backdrop()) {
+            for (int y = bd->back_y0; y < bd->back_y1 && y < TOWN_Y; y++)
+                memcpy(fb + y * FB_W + 48, bd->back + y * FB_W + 48, 224);
+            if (bd->has_far) blit_strip(fb, bd->far14, 16, 14, -t->back_steps * 4 + f0);
+            else for (int y = 14; y < bd->back_y0; y++) memset(fb + y * FB_W + 48, 0, 224);
+        }
         blit_strip(fb, bd->near142, 8, 142, -t->back_steps * 8 + f1);
         note_strip(0, 142, -t->back_steps * 8 + f1);
         blit_strip(fb, bd->near150, 8, 150, -t->back_steps * 16 + f2);

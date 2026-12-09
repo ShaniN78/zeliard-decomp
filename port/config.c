@@ -32,7 +32,7 @@ void config_init(Config *c)
     c->touch_pills = -1;
     c->sync = -1;
     c->jump_height = c->fall_speed = c->jump_shoes = c->jump_couple = -1;
-    c->frame_rate_mode = c->interpolate = -1;
+    c->frame_rate_mode = c->interpolate = c->parallax = -1;
 }
 
 /* --------------------------------------------------------------- parsing */
@@ -120,6 +120,7 @@ int config_set(Config *c, const char *key, const char *val)
         return 1;
     }
     if (!strcmp(key, "interpolate"))    { int v; if (!parse_bool(val, &v)) return 0; c->interpolate = v; return 1; }
+    if (!strcmp(key, "parallax"))       { int v; if (!parse_bool(val, &v)) return 0; c->parallax = v; return 1; }
     if (!strcmp(key, "hd"))             { copy_str(c->hd, sizeof c->hd, val); return 1; }
     if (!strcmp(key, "mods"))           { copy_str(c->mods, sizeof c->mods, val); return 1; }
     if (!strcmp(key, "aspect"))         { copy_str(c->aspect, sizeof c->aspect, val); return 1; }
@@ -204,6 +205,7 @@ void config_render(const Config *c, char *out, size_t n)
     if (c->upscale[0])  EMIT("upscale=%s\n", c->upscale);
     if (c->frame_rate_mode >= 0) EMIT("frame_rate=%s\n", frame_rate_spell(c->frame_rate_mode, c->frame_rate_hz));
     if (c->interpolate >= 0) EMIT("interpolate=%s\n", c->interpolate ? "on" : "off");
+    if (c->parallax >= 0) EMIT("parallax=%s\n", c->parallax ? "on" : "off");
     if (c->jump_height >= 0) EMIT("jump_height=%d\n", c->jump_height);
     if (c->fall_speed >= 1)  EMIT("fall_speed=%d\n", c->fall_speed);
     if (c->jump_shoes >= 0)  EMIT("jump_shoes=%d\n", c->jump_shoes);
