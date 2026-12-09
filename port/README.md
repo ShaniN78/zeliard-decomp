@@ -51,11 +51,11 @@ keyboard: once for the fight, once for the reward the map hands back afterwards
 
 ```
 cd port
-make                 # port/zeliard (SDL2 if pkg-config/sdl2-config finds it, else headless) + 17 test binaries
+make                 # port/zeliard (SDL2 if pkg-config/sdl2-config finds it, else headless) + 19 test binaries
 make test            # physics (241) + combat/AI (260) + town (174) + boss (642) + shop (205)
                      #   + status (93) + playthrough (207) + audio (426) + cutscene (52)
                      #   + video (240) + config (384) + sync (144) + mapview (113) + smooth (255)
-                     #   + legend (149) + prompt (62) = 3647 assertions.  Needs no game files:
+                     #   + legend (149) + prompt (62) + interp (74) = 3721 assertions.  Needs no game files:
                      #   every binary skips its data half when zeliard/ is not there.
 make verify          # 235 headless renders diffed against the DOSBox captures in docs/screenshots/,
                      #   plus the gd decoders vs tools/grp2png.py over all 31 intro/ending resources
@@ -1634,6 +1634,12 @@ scroll_row 61).  The map header's own start (26,16) is a different entry; use
   digit picker through `speed.c`, the sage's default name (the first free HERO1..9) and the bytes
   that type it (replayed through kenjpro's box rules from four starting names), and the hint lines
   (set, short, drawable in the OSD font).
+* `test_interp.c` — 74 assertions over display-rate interpolation.  Alpha stays inside
+  0..1, a teleport or a scene change snaps, and a pose is never blended.  A scripted
+  replay and a real `game_step` replay hash the same after five seconds at
+  `frame_rate=original`, vsync (60 Hz) and 144 Hz; the logic rate stays 11.8 Hz
+  while the present rate follows the display.  A 2× HD sprite and a 2× upscaler
+  grid place a half-pixel offset on the next output pixel.
 * `tools/compare_shot.py` — playfield diff against a DOSBox capture.
 
 

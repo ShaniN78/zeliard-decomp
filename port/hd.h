@@ -62,9 +62,25 @@ void hd_begin(void);
 /* `mask` is 64 bytes (row-major, 1 = this source pixel was drawn) for an
  * 8x8 cell, or NULL for a fully opaque rectangle.  w/h are source pixels. */
 void hd_note(int kind, int a, int b, int x, int y, int w, int h, const uint8_t *mask);
-/* Nearest-scale `rgb` and paint the notes.  NULL when there is nothing to
- * change (the caller keeps `rgb`).  The returned buffer lives until the next
- * call and is owned here. */
+/* As hd_note, plus a fractional source-pixel offset (the part the 8x8 blitter
+ * could not place) and `sprite` (1 = a hero, enemy, shot or NPC, which an
+ * integer upscaler may slide; 0 = a tile, which stays on the cell grid).
+ * fx = fy = 0 and sprite = 0 is exactly hd_note. */
+void hd_note_frac(int kind, int a, int b, int x, int y, int w, int h, const uint8_t *mask,
+                  double fx, double fy, int sprite);
+/* The replacement scale (1 when nothing larger than the original was loaded). */
+int  hd_scale(void);
+/* Enlarge `rgb` by the art scale and paint the notes, one sample per output
+ * pixel.  NULL when there is nothing to change (the caller keeps `rgb`).
+ * The returned buffer lives until the next call and is owned here.  A note
+ * with a fractional offset is painted `interp_output_shift(frac, scale)`
+ * output pixels away from the snapped cell. */
 const uint8_t *hd_composite(const uint8_t *rgb, int w, int h, int *ow, int *oh);
+/* Slide sprite notes that the cell blitter snapped, by the fractional offset
+ * times `scale` (the picture's output pixels per source pixel).  Notes an HD
+ * image already placed are only moved by whatever that scale did not cover
+ * (an upscaler after a 1x PNG, for example).  Tiles are left on the cell grid.
+ * Returns `rgb` when nothing moves, otherwise a buffer owned here. */
+const uint8_t *hd_subpix_nudge(const uint8_t *rgb, int w, int h, int scale);
 
 #endif

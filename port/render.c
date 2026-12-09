@@ -5,32 +5,42 @@
 #include "enemy.h"
 #include "smooth.h"
 #include "hd.h"
+#include "interp.h"
 #include <string.h>
 
 /* Defined below, once the playfield rectangle (v_x, V_PW, V_PH) exists. */
 static int pf_clip(uint8_t m[64], int x, int y);
 
-/* Record a blit for the HD replacement pass.  No-op unless a PNG was loaded.
+/* Record a blit for the HD replacement pass and, when a fractional offset is
+ * bound, for the output-scale nudge.  `slot` says which interpolated element
+ * this cell belongs to; IPEN_NONE stays on the snapped pixel (HUD, ghosts).
  * The blitters clip to the playfield; the note has to as well, or a cell that
  * hangs into the HUD (the 19th tile row, a slide off the side) paints over it. */
-static void note_tile(const Game *g, int cell, int x, int y, const Cell8 *c, int trans)
+static void note_tile(const Game *g, int cell, int x, int y, const Cell8 *c, int trans, int slot, int index)
 {
-    if (!hd_active() || !g->tiles) return;
+    if (!g->tiles) return;
+    double fx, fy;
+    interp_pen(slot, index, &fx, &fy);
+    if (!hd_active() && fx == 0 && fy == 0) return;
     uint8_t m[64];
     for (int r = 0; r < 8; r++)
         for (int k = 0; k < 8; k++) m[r * 8 + k] = !trans || c->px[r][k] != 0;
     int clip = pf_clip(m, x, y);
     if (clip < 0) return;
-    hd_note(HD_TILE, g->tiles->mpp_index, cell, x, y, 8, 8, (trans || clip) ? m : NULL);
+    int sprite = slot == IPEN_SHOT || slot == IPEN_MAG;
+    hd_note_frac(HD_TILE, g->tiles->mpp_index, cell, x, y, 8, 8, (trans || clip) ? m : NULL, fx, fy, sprite);
 }
-static void note_mask(int kind, int a, int b, int x, int y, const uint8_t mask[8][8])
+static void note_mask(int kind, int a, int b, int x, int y, const uint8_t mask[8][8], int slot, int index)
 {
-    if (!hd_active()) return;
+    double fx, fy;
+    interp_pen(slot, index, &fx, &fy);
+    if (!hd_active() && fx == 0 && fy == 0) return;
     uint8_t m[64];
     for (int r = 0; r < 8; r++)
         for (int k = 0; k < 8; k++) m[r * 8 + k] = mask[r][k] != 0;
     if (pf_clip(m, x, y) < 0) return;
-    hd_note(kind, a, b, x, y, 8, 8, m);
+    int sprite = slot == IPEN_HERO || slot == IPEN_OBJ || slot == IPEN_NPC;
+    hd_note_frac(kind, a, b, x, y, 8, 8, m, fx, fy, sprite);
 }
 
 /* Smooth scrolling (#127): NULL on the engine's own path */
@@ -147,8 +157,9 @@ static void draw_hero_frame(uint8_t *fb, const HeroGfx *h, const uint8_t *pal16,
         blit2r(fb, &h->cell[cell], pal16, cx, cy);
         /* `a` is the PAL2BPP row (0 normal, 3 hit flash).  Matched exactly,
          * so tables 1 and 2, and a flash frame with no flash PNG, keep the
-         * original pixels rather than the table-0 cell. */
-        note_mask(HD_HERO, (int)((pal16 - PAL2BPP[0]) / 16), cell, cx, cy, h->cell[cell].mask);
+         * original pixels rather than the table-0 cell.  The pen is the
+         * hero's fractional slide, which does not change which cell it is. */
+        note_mask(HD_HERO, (int)((pal16 - PAL2BPP[0]) / 16), cell, cx, cy, h->cell[cell].mask, IPEN_HERO, 0);
     }
 }
 
@@ -443,7 +454,7 @@ static void draw_enemies(uint8_t *fb, const Game *g)
             int px = v_x + cx * 8 + (s_sm ? s_sm->ox[i] : 0);
             int py = VY(cy) + (s_sm ? s_sm->oy[i] : 0);
             blit2r(fb, &g->egfx->cell[cell], PAL2BPP[pal], px, py);
-            note_mask(HD_ENEMY, g->enp_bank, cell, px, py, g->egfx->cell[cell].mask);
+            note_mask(HD_ENEMY, g->enp_bank, cell, px, py, g->egfx->cell[cell].mask, IPEN_OBJ, i);
         }
     }
 }
@@ -470,7 +481,7 @@ static void draw_shots(uint8_t *fb, const Game *g)
         int px = v_x + sc * 8 + (s_sm ? s_sm->sx[i] : 0);
         int py = VY(sr) + (s_sm ? s_sm->sy[i] : 0);
         blit8t(fb, &g->tiles->cell[cell], px, py);
-        note_tile(g, cell, px, py, &g->tiles->cell[cell], 1);
+        note_tile(g, cell, px, py, &g->tiles->cell[cell], 1, IPEN_SHOT, i);
     }
 }
 
@@ -510,7 +521,7 @@ static void draw_shots_mid(uint8_t *fb, const Game *g)
         uint8_t cell = g->shot_pic[i].cell;
         if (!cell || !g->tiles->present[cell]) continue;
         blit8t(fb, &g->tiles->cell[cell], VX(sc - v_e), VY(sr));     /* shot_pic is in the sim's screen cells (ring col - 4) */
-        note_tile(g, cell, VX(sc - v_e), VY(sr), &g->tiles->cell[cell], 1);
+        note_tile(g, cell, VX(sc - v_e), VY(sr), &g->tiles->cell[cell], 1, IPEN_NONE, 0);
     }
 }
 
@@ -536,7 +547,7 @@ static void draw_magic(uint8_t *fb, const Game *g)
             int px = v_x + cx * 8 + (s_sm ? s_sm->mx[i] : 0);
             int py = VY(cy) + (s_sm ? s_sm->my[i] : 0);
             blit8t(fb, &g->tiles->cell[cell], px, py);
-            note_tile(g, cell, px, py, &g->tiles->cell[cell], 1);
+            note_tile(g, cell, px, py, &g->tiles->cell[cell], 1, IPEN_MAG, i);
         }
     }
 }
@@ -800,7 +811,7 @@ static void draw_scenery_fixtures(uint8_t *fb, const Game *g, int wx, int wy)
             if (!g->tiles->present[v]) continue;
             int tx = VX(sc) + wx, ty = VY(sr) + wy;
             blit8(fb, &g->tiles->cell[v], tx, ty);
-            note_tile(g, v, tx, ty, &g->tiles->cell[v], 0);
+            note_tile(g, v, tx, ty, &g->tiles->cell[v], 0, IPEN_WORLD, 0);
         }
     }
 }
@@ -917,7 +928,7 @@ static void render_frame_impl(uint8_t *fb, const Game *g, const HeroGfx *h)
             }
             int tx = VX(sc) + wx, ty = VY(sr) + wy;
             blit8(fb, &g->tiles->cell[v], tx, ty);
-            note_tile(g, v, tx, ty, &g->tiles->cell[v], 0);
+            note_tile(g, v, tx, ty, &g->tiles->cell[v], 0, IPEN_WORLD, 0);
         }
     }
     draw_scenery_fixtures(fb, g, wx, wy);
@@ -935,7 +946,7 @@ static void render_frame_impl(uint8_t *fb, const Game *g, const HeroGfx *h)
             if (scc < -v_lo - 1 || scc > SCREEN_COLS + v_hi || v != f->cell + k || !g->tiles->present[v]) continue;
             int tx = VX(scc) + s_sm->kx[i], ty = VY(sr) + s_sm->ky[i];
             blit8(fb, &g->tiles->cell[v], tx, ty);
-            note_tile(g, v, tx, ty, &g->tiles->cell[v], 0);
+            note_tile(g, v, tx, ty, &g->tiles->cell[v], 0, IPEN_FIX, i);
         }
     }
     /* fight.bin's frame order: the hero (gfmcga 39B9/40F0) is drawn at 70D4,

@@ -102,9 +102,60 @@ into the window:
 | `crt`, `crt-curved` | bands, an aperture grille, and (curved) a barrel warp |
 
 F3 / V cycles the filters. Game logic is not tied to the display refresh. The
-existing `smooth=` settings interpolate the camera between logic frames; the
-simulation itself stays on the original frame (`speed=`, default digit 6 in a
-window).
+simulation steps on the original clock: one logic frame is 4×FF33 ticks of the
+236.7 Hz timer, **84.5 ms at the loader's speed 5 (about 11.8 fps)**. Drawing
+the picture more often does not step the simulation, sample input, or advance
+the RNG.
+
+| `frame_rate` | what is drawn |
+|---|---|
+| `vsync` | once per monitor refresh (the windowed default) |
+| a number, 15..360 | that many pictures a second (`60`, `120`, `144`) |
+| `original` | one picture per logic step, which is how the port drew before this setting |
+
+`interpolate=on` (the default, except with `frame_rate=original`) lerps the
+previous logic step into the current one. The weight is the time since the
+last step divided by the step length, clamped to 0..1, and it is thrown away
+after the picture. `interpolate=off` still presents at the chosen rate, but
+each picture is the settled step. `frame_rate=original` ignores `interpolate`
+and reproduces the previous present loop.
+
+What is interpolated, in source pixels: the cavern scroll, the town backdrop
+strips (the far strip, the y142 strip at 8 px a step, the y150 strip at 16),
+the hero, enemies, projectiles, spells, moving fixtures, and town NPCs. A
+screen-shake offset is interpolated the same way if one is supplied. This port
+does not have a camera shake; the "shake" in the autopilot is an input choice,
+not a picture offset. Sprite frames stay on the current pose. A teleport, a
+map or scene change, or a jump of more than three cells snaps to the new
+position instead of sliding through the space between.
+
+The indexed frame is still an 8×8 cell grid, so the blitter can only land a
+cell on a whole source pixel. The fractional remainder (about half a pixel
+either way) is applied when the picture has more than one output pixel per
+source pixel:
+
+| layer | movement |
+|---|---|
+| 1× indexed frame, no upscaler and no HD art | snapped to whole source pixels. An 8 px step becomes a 1 px step, which is as fine as 320×200 can show |
+| HD PNG (`hd_note` / `hd_composite`) | the replacement is painted `fraction × hd scale` output pixels off the snapped cell, so a 4× sprite moves in quarter-pixel steps |
+| integer upscaler (`scale2x`, `hq2x`, `xbr2`, …) | hero, enemy, shot and NPC sprites are slid on the upscaled grid by the same fraction. Tiles stay on the cell they were snapped to |
+
+The trade-off is the tile scroll. The street and the cavern are one baked
+picture of 8×8 cells, with sprites drawn on top, so a fractional scroll of the
+tiles cannot be separated from the sprites after the fact. Tiles therefore
+move in whole source pixels (or, when a tile PNG replaces them, the PNG is
+shifted and a sliver of the snapped underlay can show on the trailing edge).
+The y142 and y150 strips are the same kind of baked band: they slide in whole
+source pixels, which turns their 8 px and 16 px jumps into 1 px steps. The
+existing `smooth=` modes are a separate opt-in (camera, full, soft, hybrid)
+and are left alone; `frame_rate` does not turn on `smooth_lock`, which is the
+option that really does change the step length.
+
+A headless run (`--screenshot`, `--script`, `make verify`) does not apply
+`frame_rate` or `interpolate`, so the indexed framebuffer those checks diff
+is unchanged. `--frame-selftest` prints the logic-versus-present rates for a
+five-second replay and exits without game files. `--frame-log` prints the same
+pair for a real session.
 
 `upscale=` runs first, on the RGB picture, and does not change the simulation:
 
@@ -146,6 +197,8 @@ refills the ice-slide timer.
 | `fall_speed` | rows dropped per logic frame, 1..8. Unset = 1. Horizontal air control still happens once per frame. Knockback is still one row. |
 | `jump_couple` | `off` (default), `conveyor`, `ice`, or `both`. |
 | `upscale` | see above |
+| `frame_rate` | `original`, `vsync` (the windowed default), or a number 15..360. Logic stays on the original clock. See Video mode |
+| `interpolate` | `on` (default) lerps between logic steps. `off` shows each step whole. `frame_rate=original` ignores it |
 | `hd`, `mods` | folders of replacement PNGs |
 | `dir` | game folder, remembered from `--dir` |
 | `filter`, `scale`, `fullscreen`, `aspect`, `video` | the port's existing video keys |
