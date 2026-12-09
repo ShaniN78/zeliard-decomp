@@ -1,5 +1,6 @@
 /* hd.c — see hd.h. */
 #include "hd.h"
+#include "interp.h"
 #include "png.h"
 #include <dirent.h>
 #include <stdio.h>
@@ -24,6 +25,8 @@ typedef struct HdNote {
     int img;
     uint8_t mask[64];
     int use_mask;
+    double fx, fy;          /* fractional source pixels the blitter could not place */
+    int sprite;             /* 1 = slide at output scale; 0 = a tile, snapped to the cell */
 } HdNote;
 
 static HdImg imgs[HD_MAX_IMG];
@@ -38,6 +41,7 @@ static size_t out_cap;
 static uint8_t *claim;
 
 int hd_active(void) { return nimg > 0; }
+int hd_scale(void) { return scale < 1 ? 1 : scale; }
 
 void hd_reset(void)
 {
@@ -256,7 +260,16 @@ void hd_begin(void) { nnote = 0; }
 
 void hd_note(int kind, int a, int b, int x, int y, int w, int h, const uint8_t *mask)
 {
-    if (!nimg || w <= 0 || h <= 0 || nnote >= HD_MAX_NOTE) return;
+    hd_note_frac(kind, a, b, x, y, w, h, mask, 0, 0, 0);
+}
+
+void hd_note_frac(int kind, int a, int b, int x, int y, int w, int h, const uint8_t *mask,
+                  double fx, double fy, int sprite)
+{
+    /* No art and no fractional offset: nothing to remember.  That is the
+     * verify path (hd_note), so an empty folder still records nothing. */
+    if (w <= 0 || h <= 0 || nnote >= HD_MAX_NOTE) return;
+    if (!nimg && fx == 0 && fy == 0) return;
     /* kind 0 is a claim-only rectangle (the message box): it keeps later art
      * from painting over UI that was drawn on top of the sprites. */
     int img = -1;
@@ -280,6 +293,9 @@ void hd_note(int kind, int a, int b, int x, int y, int w, int h, const uint8_t *
     n->img = img;
     n->use_mask = mask != NULL && w == 8 && h == 8;
     if (n->use_mask) memcpy(n->mask, mask, 64);
+    n->fx = fx;
+    n->fy = fy;
+    n->sprite = sprite != 0;
 }
 
 /* Map one output pixel onto the PNG.  ox/oy are in the cell's scaled grid
@@ -339,6 +355,11 @@ const uint8_t *hd_composite(const uint8_t *rgb, int w, int h, int *ow, int *oh)
     for (int ni = nnote - 1; ni >= 0; ni--) {
         const HdNote *n = &notes[ni];
         const HdImg *im = n->img >= 0 ? &imgs[n->img] : NULL;
+        /* Replacement art moves with the fractional offset.  A note with no
+         * image stays on the snapped cell so its claim still covers the pixels
+         * the blitter actually drew; hd_subpix_nudge slides those afterwards. */
+        int oxs = im ? interp_output_shift(n->fx, s) : 0;
+        int oys = im ? interp_output_shift(n->fy, s) : 0;
         for (int sy = 0; sy < n->h; sy++) {
             int fy = n->y + sy;
             if (fy < 0 || fy >= h) continue;
@@ -347,9 +368,11 @@ const uint8_t *hd_composite(const uint8_t *rgb, int w, int h, int *ow, int *oh)
                 if (fx < 0 || fx >= w) continue;
                 if (n->use_mask && !n->mask[sy * 8 + sx]) continue;
                 for (int dy = 0; dy < s; dy++) {
-                    int yy = fy * s + dy;
+                    int yy = fy * s + dy + oys;
+                    if (yy < 0 || yy >= dh) continue;
                     for (int dx = 0; dx < s; dx++) {
-                        int xx = fx * s + dx;
+                        int xx = fx * s + dx + oxs;
+                        if (xx < 0 || xx >= dw) continue;
                         size_t i = (size_t)yy * dw + xx;
                         if (claim[i]) continue;
                         uint8_t pix[4] = { 0, 0, 0, 0 };
@@ -376,4 +399,87 @@ const uint8_t *hd_composite(const uint8_t *rgb, int w, int h, int *ow, int *oh)
     if (ow) *ow = dw;
     if (oh) *oh = dh;
     return out_buf;
+}
+
+/* Output-scale slide for sprites the 8x8 blitter had to snap.  See hd.h. */
+static uint8_t *nudge_buf;
+static size_t nudge_cap;
+
+const uint8_t *hd_subpix_nudge(const uint8_t *rgb, int w, int h, int scale)
+{
+    if (!rgb || w < 1 || h < 1 || scale < 2 || nnote < 1) return rgb;
+    int hs = hd_scale();
+    if (hs < 1) hs = 1;
+    int up = 1;
+    if (scale % hs == 0) up = scale / hs;
+    else { hs = 1; up = scale; }
+
+    int any = 0;
+    for (int i = 0; i < nnote && !any; i++) {
+        if (!notes[i].sprite) continue;
+        int ax = notes[i].img >= 0 ? interp_output_shift(notes[i].fx, hs) * up : 0;
+        int ay = notes[i].img >= 0 ? interp_output_shift(notes[i].fy, hs) * up : 0;
+        if (interp_output_shift(notes[i].fx, scale) != ax || interp_output_shift(notes[i].fy, scale) != ay)
+            any = 1;
+    }
+    if (!any) return rgb;
+
+    size_t n = (size_t)w * (size_t)h;
+    if (nudge_cap < n * 3) {
+        uint8_t *p = (uint8_t *)realloc(nudge_buf, n * 3);
+        if (!p) return rgb;
+        nudge_buf = p;
+        nudge_cap = n * 3;
+    }
+    uint8_t *src = (uint8_t *)malloc(n * 3);
+    uint8_t *wrote = (uint8_t *)calloc(n, 1);
+    if (!src || !wrote) { free(src); free(wrote); return rgb; }
+    memcpy(src, rgb, n * 3);
+    memcpy(nudge_buf, rgb, n * 3);
+
+    for (int pass = 0; pass < 2; pass++) {
+        for (int ni = 0; ni < nnote; ni++) {
+            const HdNote *note = &notes[ni];
+            if (!note->sprite) continue;
+            int ax = note->img >= 0 ? interp_output_shift(note->fx, hs) * up : 0;
+            int ay = note->img >= 0 ? interp_output_shift(note->fy, hs) * up : 0;
+            int dx = interp_output_shift(note->fx, scale) - ax;
+            int dy = interp_output_shift(note->fy, scale) - ay;
+            if (!dx && !dy) continue;
+            for (int sy = 0; sy < note->h; sy++) {
+                for (int sx = 0; sx < note->w; sx++) {
+                    if (note->use_mask && !note->mask[sy * note->w + sx]) continue;
+                    for (int py = 0; py < scale; py++) {
+                        int y0 = (note->y + sy) * scale + py;
+                        for (int px = 0; px < scale; px++) {
+                            int x0 = (note->x + sx) * scale + px;
+                            int xs = x0 + ax, ys = y0 + ay;          /* where it sits now */
+                            int xd = xs + dx, yd = ys + dy;          /* where the fraction wants it */
+                            if (pass == 0) {
+                                if (xs < 0 || ys < 0 || xs >= w || ys >= h) continue;
+                                if (xd < 0 || yd < 0 || xd >= w || yd >= h) continue;
+                                size_t di = (size_t)yd * w + xd;
+                                memcpy(nudge_buf + di * 3, src + ((size_t)ys * w + xs) * 3, 3);
+                                wrote[di] = 1;
+                            } else {
+                                /* the trailing sliver: pixels the sprite left that nothing else covered */
+                                if (xs < 0 || ys < 0 || xs >= w || ys >= h) continue;
+                                size_t si = (size_t)ys * w + xs;
+                                if (wrote[si]) continue;
+                                int xb = xs - dx, yb = ys - dy;
+                                const uint8_t *p = (xb >= 0 && yb >= 0 && xb < w && yb < h)
+                                    ? src + ((size_t)yb * w + xb) * 3
+                                    : src + si * 3;
+                                memcpy(nudge_buf + si * 3, p, 3);
+                                wrote[si] = 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    free(src);
+    free(wrote);
+    return nudge_buf;
 }

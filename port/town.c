@@ -5,6 +5,7 @@
  * the parallax backdrop painters are not implemented.  Hex tags are town.bin addresses; docs/TOWN.md is the spec.  */
 #include "town.h"
 #include "hd.h"
+#include "interp.h"
 #include "audio.h"
 #include "sar.h"
 #include "render.h"
@@ -1189,13 +1190,16 @@ static void blit_cell8(uint8_t *fb, const Cell8 *c, const uint8_t sky[8][8],
  * window would cut is skipped, so that edge keeps the original pixels. */
 static void note_strip(int which, int y, int shift)
 {
-    if (!hd_active()) return;
+    /* which 0 is the y142 strip (smooth fx[1]), 1 is y150 (fx[2]). */
+    double fx = 0, fy = 0;
+    interp_pen(IPEN_STRIP, which == 0 ? 1 : 2, &fx, &fy);
+    if (!hd_active() && fx == 0 && fy == 0) return;
     shift = ((shift % 112) + 112) % 112;
     for (int j = 0; j < 14; j++) {
         for (int copy = -1; copy <= 2; copy++) {
             int x = j * 8 + shift + copy * 112;
             if (x < 0 || x + 8 > 224) continue;
-            hd_note(HD_TOWN_STRIP, which, j, 48 + x, y, 8, 8, NULL);
+            hd_note_frac(HD_TOWN_STRIP, which, j, 48 + x, y, 8, 8, NULL, fx, fy, 0);
         }
     }
 }
@@ -1298,7 +1302,9 @@ void town_render(uint8_t *fb, const Town *t)
                 uint8_t m[64];
                 for (int rr = 0; rr < 8; rr++)
                     for (int k = 0; k < 8; k++) m[rr * 8 + k] = t->tiles->cell[v].px[rr][k] != 0;
-                hd_note(HD_TOWN_TILE, t->map->tileset, v, tx, ty, 8, 8, m);
+                double tfx, tfy;
+                interp_pen(IPEN_WORLD, 0, &tfx, &tfy);
+                hd_note_frac(HD_TOWN_TILE, t->map->tileset, v, tx, ty, 8, 8, m, tfx, tfy, 0);
             }
         }
     }
@@ -1327,12 +1333,14 @@ void town_render(uint8_t *fb, const Town *t)
             if (s_sm ? (cx < -1 || cx > TOWN_SCR_COLS) : (cx < 0 || cx >= TOWN_SCR_COLS)) continue;
             int nx = 48 + cx * 8 + nofs, ny = TOWN_Y + cy * 8;
             blit_sprite(fb, &t->spr->cell[cell - 1], nx, ny);
-            if (hd_active()) {
+            double nfx, nfy;
+            interp_pen(IPEN_NPC, i, &nfx, &nfy);
+            if (hd_active() || nfx != 0 || nfy != 0) {
                 uint8_t m[64];
                 const Cell2 *scell = &t->spr->cell[cell - 1];
                 for (int rr = 0; rr < 8; rr++)
                     for (int kk = 0; kk < 8; kk++) m[rr * 8 + kk] = scell->mask[rr][kk] != 0;
-                hd_note(HD_TOWN_NPC, t->map->gfx, cell - 1, nx, ny, 8, 8, m);
+                hd_note_frac(HD_TOWN_NPC, t->map->gfx, cell - 1, nx, ny, 8, 8, m, nfx, nfy, 1);
             }
         }
     }
@@ -1348,12 +1356,14 @@ void town_render(uint8_t *fb, const Town *t)
             if (s_sm ? (cx < -1 || cx > TOWN_SCR_COLS) : (cx < 0 || cx >= TOWN_SCR_COLS)) continue;
             int hx = 48 + cx * 8 + (s_sm ? s_sm->hx : 0), hy = TOWN_Y + cy * 8;
             blit_sprite(fb, &t->hero->cell[cell], hx, hy);
-            if (hd_active()) {
+            double hfx, hfy;
+            interp_pen(IPEN_HERO, 0, &hfx, &hfy);
+            if (hd_active() || hfx != 0 || hfy != 0) {
                 uint8_t m[64];
                 const Cell2 *hcell = &t->hero->cell[cell];
                 for (int rr = 0; rr < 8; rr++)
                     for (int kk = 0; kk < 8; kk++) m[rr * 8 + kk] = hcell->mask[rr][kk] != 0;
-                hd_note(HD_TOWN_HERO, 0, cell, hx, hy, 8, 8, m);
+                hd_note_frac(HD_TOWN_HERO, 0, cell, hx, hy, 8, 8, m, hfx, hfy, 1);
             }
         }
     }

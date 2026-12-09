@@ -38,6 +38,9 @@ typedef struct Config {
     char video[CONFIG_STR_MAX];         /* --video spelling; "" = unset */
     char filter[CONFIG_STR_MAX];        /* --filter spelling; "" = unset */
     char upscale[CONFIG_STR_MAX];       /* pixel-art upscaler: none/scale2x/scale3x/hq2x/xbr2/xbr4; "" = unset */
+    int  frame_rate_mode;               /* 0 original, 1 vsync, 2 a number in frame_rate_hz; -1 = unset (windowed default is vsync) */
+    int  frame_rate_hz;                 /* when frame_rate_mode is a number, 15..360 */
+    int  interpolate;                   /* 1 = lerp between logic steps; 0 = draw the settled step; -1 = unset (on, unless frame_rate=original) */
     int  jump_height;                   /* unshod rise cap in rows, 0..64; -1 = the original 2 (4 with Feruza shoes) */
     int  fall_speed;                    /* rows of fall per frame, 1..8; -1 = the original 1 */
     int  jump_shoes;                    /* 1 = Feruza shoes still double jump_height; 0 = the cap is absolute; -1 = unset (on) */

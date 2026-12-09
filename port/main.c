@@ -31,6 +31,7 @@
 #include "upscale.h"
 #include "hd.h"
 #include "smooth.h"
+#include "interp.h"                     /* display-rate interpolation; the logic clock is unchanged */
 #include "fclock.h"                     /* #161: the native builds' display frame clock */
 #include "mapview.h"
 #include "restore.h"
@@ -234,6 +235,16 @@ typedef struct {
     int pic_x, pic_y, pic_w, pic_h;     /* #152: where the game picture went in the window (the hint line sits on it) */
     int split;                          /* #143 split step (presentation only): SPLIT_OFF / SPLIT_SPRITES (#143) / SPLIT_WIPE (#161), see split_out */
     int smooth_lock;                    /* #161 "Lock step to display": each step lasts a whole number of refreshes (lock_frames) */
+    /* Display rate.  The logic step stays on frame_ms.  vis/tvs are the previous
+     * step, used only to lerp the picture.  Headless runs leave this at ORIGINAL. */
+    int fr_mode, fr_hz, interpolate, frame_log;
+    Smooth vis;
+    SmoothTown tvs;
+    int vis_on;
+    SmoothOfs vis_ofs;
+    unsigned vis_logic, vis_presents;
+    double vis_t0;
+    int vis_t0_set;
     /* #161 the native display frame clock (fclock.h), while fc_active: the frame being drawn, its time, and whether a picture
      * has gone out in it yet; the lock's frames (the step's first and the one the wait ends in); a step's first frame */
     uint32_t fc_no, lk_step, lk_due, sm_f0;
@@ -1389,6 +1400,7 @@ static void present_out(App *a, int sw, int sh, int dump)
     int dw = sw, dh = sh;
     int zoomed = a->zoom == ZOOM_CROP && a->zoomable;
     a->pres_pc = SDL_GetPerformanceCounter();
+    a->vis_presents++;
     a->pic_pend = 0;                         /* #155: whatever is in the texture is going out now */
     if (!a->square) video_display_size(a->video, &dw, &dh);
     {   /* the wide cavern frame (#126) is wider (and at the zoom-out levels taller) than its driver's screen: same pixel shape, more of them */
@@ -2278,6 +2290,47 @@ static int smooth_tick(App *a, Game *g, Uint64 next, double period_ms)
     return 1;
 }
 
+/* The new display-rate path.  Smooth scrolling (T) and "lock step to display"
+ * keep their own pictures; this runs only when those are off, so the two never
+ * add their offsets together.  It does not move *next. */
+static int vis_mode(const App *a)
+{
+    return a->fr_mode != FR_ORIGINAL && a->interpolate && !a->smooth && !a->smooth_lock
+        && !a->headless && !a->turbo && !a->trace_f;
+}
+static double present_gap(const App *a)
+{
+    if (a->fr_mode == FR_HZ && a->fr_hz > 0) return 1000.0 / a->fr_hz;
+    return a->disp_ms > 0 ? a->disp_ms : 1000.0 / 60.0;
+}
+static int vis_tick(App *a, Game *g, Uint64 next, double period_ms)
+{
+    if (!vis_mode(a) || !a->vis_on || !g || a->paused || a->mv_open) return 0;
+    if (a->scene != 1 && a->scene != 2) return 0;
+    Uint64 freq = SDL_GetPerformanceFrequency(), now = SDL_GetPerformanceCounter();
+    if (now >= next) return 0;
+    double left = (double)((int64_t)(next - now)) * 1000.0 / (double)freq;
+    double gap = present_gap(a);
+    if ((double)(now - a->pres_pc) * 1000.0 / (double)freq < gap - 0.5) return 0;
+    /* a blocking present must not push the logic step past its deadline */
+    if (a->disp_ms > 0 && left <= a->disp_ms + 1.0) return 0;
+    double alpha = interp_alpha(period_ms - left, period_ms);
+    int town = a->scene == 2;
+    const SmoothOfs *start = town ? &a->tvs.start : &a->vis.start;
+    SmoothOfs o;
+    InterpFrac fr;
+    interp_offsets(start, 0, 0, alpha, 0, &o, &fr);
+    interp_bind(&fr);
+    pres_kind = 'I';
+    if (town) town_draw(a, &a->sh.town, o.active ? &o : NULL);
+    else cavern_draw(a, g, o.active ? &o : NULL);
+    interp_bind(NULL);
+    a->vis_ofs = o;
+    if (a->frame_log)
+        fprintf(stderr, "FR P alpha=%.4f logic=%u\n", alpha, a->vis_logic);
+    return 1;
+}
+
 #ifndef __EMSCRIPTEN__
 /* #161: arm the lock for a wait that ends `n` refreshes after the step's first (the first lock, or one after a stall or a
  * pause, counts from the frame now), and after it, note the frame the new step begins in */
@@ -2401,8 +2454,9 @@ static void frame_wait_to(App *a, Game *g, Uint64 *next, Uint64 *stop)
         if (due) break;
         Uint64 rem = (*stop - now) * 1000 / freq;
         int sm_drew = (a->scene == 1 || a->scene == 2) && g && smooth_tick(a, g, *next, frame_period_ms(a, a->frame_ms));
+        int vis_drew = !sm_drew && vis_tick(a, g, *next, frame_period_ms(a, a->frame_ms));
 #ifdef __EMSCRIPTEN__
-        (void)sm_drew;
+        (void)sm_drew; (void)vis_drew;
         slept = 1;
         if (sm_scene) {
             smooth_vs_init();           /* smooth: wake at the display's rate (in its callback), or after the deadline if frames have stopped */
@@ -2422,11 +2476,12 @@ static void frame_wait_to(App *a, Game *g, Uint64 *next, Uint64 *stop)
          *  - Never within a refresh of the deadline, so a present that does block cannot make the step late.
          *  - Not in fast-forward (its own pictures come faster than this), nor while smooth scrolling slides a step:
          *    smooth_tick presents the in-between pictures then, and two presents in one refresh would fight. */
-        if (a->ren && !a->headless && !a->turbo && !a->sm_live && !sm_drew && a->pf_w > 0 && a->disp_ms > 0) {
+        if (!a->vis_on && !vis_drew && a->ren && !a->headless && !a->turbo && !a->sm_live && !sm_drew && a->pf_w > 0 && a->disp_ms > 0) {
             Uint64 pc = SDL_GetPerformanceCounter();
             double since = (double)(pc - a->pres_pc) * 1000.0 / (double)freq;
             double left = (double)(int64_t)(*stop - pc) * 1000.0 / (double)freq;
-            if (since >= a->disp_ms && left > a->disp_ms + 1.0) { present_hold(a, 0); continue; }
+            double gap = a->fr_mode == FR_ORIGINAL ? a->disp_ms : present_gap(a);
+            if (since >= gap && left > a->disp_ms + 1.0) { present_hold(a, 0); continue; }
         }
         SDL_Delay(rem > 2 ? 1 : 0);
 #endif
@@ -2549,6 +2604,7 @@ static const uint8_t *video_out(App *a, int *w, int *h)
  * is configured.  The returned buffer is owned by those modules. */
 static const uint8_t *finish_rgb(const App *a, const uint8_t *rgb, int *w, int *h)
 {
+    int base_w = *w;
     if (hd_active()) {
         int ow = *w, oh = *h;
         const uint8_t *p = hd_composite(rgb, *w, *h, &ow, &oh);
@@ -2558,6 +2614,12 @@ static const uint8_t *finish_rgb(const App *a, const uint8_t *rgb, int *w, int *
         int ow = *w, oh = *h;
         const uint8_t *p = upscale_apply(a->upscale, rgb, *w, *h, &ow, &oh);
         if (p) { rgb = p; *w = ow; *h = oh; }
+    }
+    /* Sprites the 8x8 blitter snapped can still move by a fraction of a source
+     * pixel once the picture has more than one output pixel per source pixel. */
+    if (base_w > 0 && *w > base_w && *w % base_w == 0) {
+        const uint8_t *p = hd_subpix_nudge(rgb, *w, *h, *w / base_w);
+        if (p) rgb = p;
     }
     return rgb;
 }
@@ -2611,6 +2673,13 @@ static void usage(void)
         "              F3 or V cycles them (presentation only, the framebuffer is untouched)\n"
         "  --upscale U pixel-art upscaler before the filter: none (default), scale2x, scale3x,\n"
         "              hq2x, xbr2 or xbr4.  Game logic stays at the original rate.\n"
+        "  --frame-rate R  original (one picture per logic step), vsync (the monitor),\n"
+        "              or a number 15..360.  A window defaults to vsync.  The logic\n"
+        "              step stays on the original clock either way.\n"
+        "  --interpolate on|off   draw between logic steps (default on, except with\n"
+        "              --frame-rate original, which is today's picture exactly).\n"
+        "  --frame-log  print logic fps against presented fps.\n"
+        "  --frame-selftest  hash a scripted replay at original, 60 Hz and 144 Hz and exit.\n"
         "  --jump-height N   rise cap in rows (0..64).  Default is the original 2, or 4 with\n"
         "              Feruza shoes (shoes still double N unless jump_shoes=0).  Conveyor kick\n"
         "              and the ice refill stay at the original cap unless --jump-couple.\n"
@@ -3908,6 +3977,24 @@ static void present(Game *g)
         if (a->smlog && a->smooth) fprintf(stderr, "SM R %.3f %u smooth-off-for-this-step status=%d tear=%d\n", smlog_ms(a), a->sm_step_no, g->status != NULL, g->tear != NULL);
         smooth_reset(&a->sm);
     }
+    /* Display-rate interpolation.  The step above already advanced the simulation;
+     * this only remembers where things were so the pictures during the wait can
+     * lerp.  A jump smooth_step refused (active == 0) stays snapped. */
+    SmoothOfs vso = {0};
+    int vslide = 0;
+    a->vis_on = 0;
+    if (vis_mode(a)) {
+        a->vis_logic++;
+        if (!a->vis_t0_set) { a->vis_t0 = smooth_now_ms(); a->vis_t0_set = 1; }
+        if (!g->status && !g->tear && !g->dsv_pic && !g->walk_in && !g->encounter_frames &&
+            !g->fade_card && !g->dissolve) {
+            smooth_town_reset(&a->tvs);
+            smooth_step_mode(&a->vis, g, SMOOTH_CAMERA);
+            smooth_at(&a->vis, 0, &vso);
+            vslide = vso.active;
+            a->vis_on = vslide;
+        } else smooth_reset(&a->vis);
+    }
     static Uint64 next = 0;
     a->scene = (!g->status && !g->tear && !g->dsv_pic) ? 1 : 0;
     /* #143 split step: a step's first picture goes out in two (scenery, then all of it a refresh later).  With the
@@ -3921,7 +4008,7 @@ static void present(Game *g)
         g->mid_pic = 1;
         a->split_now = split_first && split_wanted(a, frame_period_ms(a, a->frame_ms) / 2);
         split_first = 0;
-        cavern_draw(a, g, slide ? &so : NULL);
+        cavern_draw(a, g, slide ? &so : vslide ? &vso : NULL);
 #ifndef __EMSCRIPTEN__
         if (lock_active(a)) lock_arm(a, smooth_lock_frames(frame_period_ms(a, a->frame_ms), fclock_period()) / 2);   /* #161: half the locked step */
 #endif
@@ -3929,10 +4016,11 @@ static void present(Game *g)
         a->lk_armed = 0;
         g->mid_pic = 0;
         if (slide) so = a->sm_ofs;                       /* the slide goes on from where the first half left it */
+        if (vslide) vso = a->vis_ofs;
     }
     if (!turbo_skip(a)) {
         a->split_now = split_first && split_wanted(a, frame_period_ms(a, a->frame_ms));
-        cavern_draw(a, g, slide ? &so : NULL);
+        cavern_draw(a, g, slide ? &so : vslide ? &vso : NULL);
         smlog_present(a, 0.0, &so, 1);
         char title[256];
         snprintf(title, sizeof title, "Zeliard - %s  (%d,%d)  LIFE %u/%u  EXP %u  GOLD %u  %s", g->map->name,
@@ -4057,6 +4145,20 @@ static void town_present(Town *t)
         a->sm_last_pc = SDL_GetPerformanceCounter();
         a->sm_gap_ms = (a->disp_ms > 0 ? a->disp_ms : 1000.0 / 60) - 1;   /* #161: the display's own period, not 60 Hz's */
     } else smooth_town_reset(&a->tsm);
+    SmoothOfs vso = {0};
+    int vslide = 0;
+    a->vis_on = 0;
+    if (vis_mode(a)) {
+        a->vis_logic++;
+        if (!a->vis_t0_set) { a->vis_t0 = smooth_now_ms(); a->vis_t0_set = 1; }
+        if (!t->status && !t->shop && !t->dsv_pic && !t->dissolve) {
+            smooth_reset(&a->vis);
+            smooth_town_step_mode(&a->tvs, t, SMOOTH_CAMERA);
+            smooth_eval(SMOOTH_CAMERA, &a->tvs.start, &a->tvs.end, 0, &vso);
+            vslide = vso.active;
+            a->vis_on = vslide;
+        } else smooth_town_reset(&a->tvs);
+    }
     /* #133: inside a shop the picture is due at the real time of its tick (the frame wait that used to follow it
      * would add a second 84 ms, and one that depends on the speed); shop_pace waits for it first */
     const int shop_rt = t->shop && !t->status && !t->dsv_pic && !t->dissolve;
@@ -4064,7 +4166,7 @@ static void town_present(Town *t)
     if (!turbo_skip(a)) {
         a->split_now = !shop_rt && !t->status && !t->shop && !t->dsv_pic && !t->dissolve && split_wanted(a, frame_period_ms(a, a->frame_ms));   /* #143 */
         a->fast_pic = shop_rt && fast_phase(a, t) == 1;   /* #155: the printer's boundary picture waits for a refresh too */
-        town_draw(a, t, slide ? &so : NULL);
+        town_draw(a, t, slide ? &so : vslide ? &vso : NULL);
         a->fast_pic = 0;
         smlog_present(a, 0.0, &so, 1);
         char title[768];
@@ -4179,6 +4281,9 @@ static void config_capture(Config *c, const App *a, const char *dir, int backend
     snprintf(c->video, sizeof c->video, "%s", video_mode_name(a->video_next >= 0 ? a->video_next : a->video));   /* #139: a menu pick is for the next start */
     snprintf(c->filter, sizeof c->filter, "%s", present_filter_name(a->filter));
     snprintf(c->upscale, sizeof c->upscale, "%s", a->upscale > UPSCALE_NONE ? upscale_name(a->upscale) : "");
+    c->frame_rate_mode = a->fr_mode;
+    c->frame_rate_hz = a->fr_hz;
+    c->interpolate = a->fr_mode == FR_ORIGINAL ? 0 : (a->interpolate ? 1 : 0);
     c->jump_height = a->jump_height;
     c->fall_speed = a->fall_speed;
     c->jump_shoes = a->jump_shoes;
@@ -4249,6 +4354,9 @@ static void no_game_files(const char *cfgpath, const char *datadir, int headless
 
 int main(int argc, char **argv)
 {
+    for (int i = 1; i < argc; i++)
+        if (!strcmp(argv[i], "--frame-selftest"))
+            return interp_selftest(stdout) ? 0 : 1;
     static App a; memset(&a, 0, sizeof a);
     a.jump_height = a.fall_speed = a.jump_shoes = a.jump_couple = -1;
     a.frame_ms = FRAME_MS_DEFAULT; a.speed = SPEED_DEFAULT; a.scale = 3; a.video = VID_MCGA; a.ring_dbg = -1;
@@ -4296,7 +4404,8 @@ int main(int argc, char **argv)
      * only the rest (a flag always wins). */
     int have_scale = 0, have_fullscreen = 0, have_zoom = 0, have_smooth = 0, have_wide = 0, have_video = 0, have_filter = 0,
         have_aspect = 0, have_music = 0, have_speaker = 0, have_split = 0, have_lock = 0, have_fix_feather = 0, have_fast_talk = 0,
-        have_speed = 0, have_modern = 0, have_mctl = 0, have_upscale = 0, have_jump = 0, have_fall = 0, have_couple = 0, have_shoes = 0;
+        have_speed = 0, have_modern = 0, have_mctl = 0, have_upscale = 0, have_jump = 0, have_fall = 0, have_couple = 0, have_shoes = 0,
+        have_fr = 0, have_ip = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--dir") && i + 1 < argc) dir = argv[++i];
         else if (!strcmp(argv[i], "--map") && i + 1 < argc) { map_idx = (int)strtol(argv[++i], NULL, 0); explicit_start = 1; }
@@ -4316,6 +4425,21 @@ int main(int argc, char **argv)
             if (a.upscale < 0) { fprintf(stderr, "--upscale: expected none, scale2x, scale3x, hq2x, xbr2 or xbr4\n"); return 2; }
             have_upscale = 1;
         }
+        else if (!strcmp(argv[i], "--frame-rate") && i + 1 < argc) {
+            if (!frame_rate_parse(argv[++i], &a.fr_mode, &a.fr_hz)) {
+                fprintf(stderr, "--frame-rate: expected original, vsync, or a number 15..360\n");
+                return 2;
+            }
+            have_fr = 1;
+        }
+        else if (!strcmp(argv[i], "--interpolate") && i + 1 < argc) {
+            const char *v = argv[++i];
+            if (!strcmp(v, "on") || !strcmp(v, "1")) a.interpolate = 1;
+            else if (!strcmp(v, "off") || !strcmp(v, "0")) a.interpolate = 0;
+            else { fprintf(stderr, "--interpolate: expected on or off\n"); return 2; }
+            have_ip = 1;
+        }
+        else if (!strcmp(argv[i], "--frame-log")) a.frame_log = 1;
         else if (!strcmp(argv[i], "--jump-height") && i + 1 < argc) {
             a.jump_height = atoi(argv[++i]);
             if (a.jump_height < 0 || a.jump_height > 64) { fprintf(stderr, "--jump-height: 0..64\n"); return 2; }
@@ -4517,6 +4641,12 @@ int main(int argc, char **argv)
         if (!have_video && cfg.video[0])   { int m = video_mode_by_name(cfg.video); if (m >= 0) a.video = m; }
         if (!have_filter && cfg.filter[0]) { int f = present_filter_by_name(cfg.filter); if (f >= 0) a.filter = f; }
         if (!have_upscale && cfg.upscale[0]) { int u = upscale_by_name(cfg.upscale); if (u >= 0) a.upscale = u; }
+        if (!have_fr && cfg.frame_rate_mode >= 0) {
+            a.fr_mode = cfg.frame_rate_mode;
+            a.fr_hz = cfg.frame_rate_hz;
+        } else if (!have_fr) a.fr_mode = FR_VSYNC;
+        if (a.fr_mode == FR_ORIGINAL) a.interpolate = 0;   /* original is today's picture, exactly */
+        else if (!have_ip) a.interpolate = cfg.interpolate >= 0 ? cfg.interpolate : 1;
         if (!have_jump && cfg.jump_height >= 0) a.jump_height = cfg.jump_height;
         if (!have_fall && cfg.fall_speed >= 1) a.fall_speed = cfg.fall_speed;
         if (!have_shoes && cfg.jump_shoes >= 0) a.jump_shoes = cfg.jump_shoes;
@@ -4531,6 +4661,10 @@ int main(int argc, char **argv)
     /* #126: the wide view is a player-facing presentation of the live game.  The engine's own paths (the trace,
      * the scenarios, --screenshot, any headless run) never draw it, so make verify and the oracle comparisons
      * cannot see it. */
+    if (!a.headless)
+        fprintf(stderr, "[video] frame_rate=%s interpolate=%s (logic %.2f Hz; the picture is separate)\n",
+                frame_rate_spell(a.fr_mode, a.fr_hz), a.interpolate ? "on" : "off",
+                a.frame_ms > 0 ? 1000.0 / a.frame_ms : 0);
     if (a.wide && a.headless) {
         if (a.trace_dir) { fprintf(stderr, "--wide cannot be combined with --trace\n"); return 2; }
         fprintf(stderr, "[video] --wide ignored: headless runs draw the original frame\n");
@@ -5030,6 +5164,17 @@ int main(int argc, char **argv)
     if (shop_exit_request == SHOP_EXIT_ENDING && !(a.trace_f && a.trace_done)) {      /* enddemo.bin, never to return */
         a.quit = 0; a.ending = 1;
         run_cutscenes(&a, sh->dir);
+    }
+    if (a.frame_log) {
+#ifdef HAVE_SDL
+        double dt = a.vis_t0_set ? (smooth_now_ms() - a.vis_t0) / 1000.0 : 0;
+        fprintf(stderr, "FR mode=%s interpolate=%s logic_steps=%u presents=%u elapsed=%.3f logic_fps=%.2f present_fps=%.2f\n",
+                frame_rate_spell(a.fr_mode, a.fr_hz), a.interpolate ? "on" : "off",
+                a.vis_logic, a.vis_presents, dt,
+                dt > 0 ? a.vis_logic / dt : 0, dt > 0 ? a.vis_presents / dt : 0);
+#else
+        fprintf(stderr, "FR mode=original interpolate=off logic_steps=0 presents=0 (headless build has no display clock)\n");
+#endif
     }
     int rc = 0;
     if (a.pilot) {                      /* --pilot / --emit-script */

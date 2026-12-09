@@ -25,8 +25,10 @@ Quick start
 Settings (zeliard.ini)
 ----------------------
 The zeliard.ini next to zeliard.exe is the one the program reads.  Open it
-in Notepad.  Every option is commented out, so the game starts as the
-original.  Remove the # in front of a line to turn it on.
+in Notepad.  Every option is commented out.  The simulation then plays as
+the original, and the picture is drawn at the monitor's refresh with motion
+between logic steps.  Remove the # in front of a line to turn it on.
+frame_rate=original draws one picture per logic step, as the port used to.
 
   jump_height=4     how many rows a jump rises (original is 2, or 4 with
                     the Feruza shoes, which still double this number)
@@ -34,6 +36,11 @@ original.  Remove the # in front of a line to turn it on.
   jump_couple=off   off leaves conveyor belts and ice alone; conveyor,
                     ice, or both make those follow the taller jump
   upscale=xbr2      none, scale2x, scale3x, hq2x, xbr2, xbr4
+  frame_rate=vsync  original, vsync, or a number such as 60, 120 or 144.
+                    The logic speed does not change.  original is one
+                    picture per logic step
+  interpolate=on    on slides sprites between logic steps; off shows each
+                    step whole.  Ignored when frame_rate=original
   filter=crt        integer, sharp, smooth, scanlines, soft-scanlines,
                     crt, crt-curved
   fullscreen=1      0 window, 1 fullscreen
