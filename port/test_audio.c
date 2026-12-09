@@ -1349,6 +1349,127 @@ static void t_midi(void)
     CHECK(ogg_open("/tmp/zel_not_an_ogg") == NULL, "a missing ogg is ignored");
 }
 
+/* Six loud looping parts. A per-sample SoundFont render of a bank this busy
+ * misses the callback; the block renderer stays sample-accurate and finite. */
+static size_t dense_blob(uint8_t *b)
+{
+    int i, p;
+    memset(b, 0, 512);
+    b[0] = 0x40; b[2] = 0x60;
+    for (i = 0; i < 9; i++) {
+        b[4 + 3 * i] = (uint8_t)(i == 8 ? 9 : i);
+        b[5 + 3 * i] = (uint8_t)(i < 6 ? 0x80 + 16 * i : 0x70);
+    }
+    for (i = 0; i < 16; i++) b[0x40 + i] = (uint8_t)(i == 0 ? 60 + (i) : 0x80);
+    b[0x40] = 60; b[0x41] = 64; b[0x42] = 67; b[0x43] = 72; b[0x44] = 76; b[0x45] = 79;
+    for (i = 6; i < 16; i++) b[0x40 + i] = 0x80;
+    b[0x60] = 12; b[0x61] = 12;             /* eighth-ish, full gate */
+    b[0x70] = 0xFF;
+    for (i = 0; i < 6; i++) {
+        p = 0x80 + 16 * i;
+        b[p++] = 0xE9; b[p++] = 0;
+        b[p++] = 0xF0; b[p++] = 0;
+        b[p++] = 0xE6; b[p++] = 0;
+        b[p++] = 0xE2; b[p++] = 127;
+        b[p++] = 0xE5; b[p++] = 127;
+        b[p++] = (uint8_t)i;               /* note index i, duration index 0 */
+        b[p++] = 0xFB; b[p++] = (uint8_t)(0x80 + 16 * i); b[p++] = 0;
+    }
+    return 0x80 + 16 * 6;
+}
+
+static int16_t *wav_pcm(const char *path, int *n)
+{
+    FILE *f = fopen(path, "rb");
+    long sz;
+    int16_t *d;
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    sz = ftell(f);
+    if (sz < 44) { fclose(f); return NULL; }
+    *n = (int)((sz - 44) / 2);
+    d = malloc((size_t)*n * sizeof *d);
+    fseek(f, 44, SEEK_SET);
+    if (!d || (int)fread(d, 2, (size_t)*n, f) != *n) { free(d); fclose(f); return NULL; }
+    fclose(f);
+    return d;
+}
+
+static void t_midi_smooth(void)
+{
+    uint8_t blob[512];
+    size_t bl = dense_blob(blob);
+    const char *sf = "/tmp/zel_test.sf2";
+    const char *steady = "/tmp/zel_midi_steady.wav";
+    const char *choppy = "/tmp/zel_midi_choppy.wav";
+    int16_t *a = NULL, *c = NULL;
+    int na = 0, nc = 0, calls, pinned = 0, i;
+    double acc = 0;
+    const int N = 22050;
+    CHECK(mus_write_test_sf2(sf) == 0, "test soundfont writes");
+    audio_set_music(MUS_MIDI, sf, NULL, NULL, 0);
+    CHECK(audio_init(G_DIR, AUDIO_ADLIB, 0) == 0, "midi init");
+    CHECK(audio_dump_open(steady) == 0, "steady wav");
+    CHECK(audio_test_play_mt(blob, bl) == 0, "synthetic score starts");
+    audio_render(N);
+    calls = audio_test_synth_calls();
+    /* One block per run of samples between INT 8 ticks, not one call per sample. */
+    CHECK(calls > 40 && calls < N / 8, "synth rendered in %d blocks for %d samples", calls, N);
+    audio_dump_close();
+    audio_shutdown();
+
+    audio_set_music(MUS_MIDI, sf, NULL, NULL, 0);
+    CHECK(audio_init(G_DIR, AUDIO_ADLIB, 0) == 0, "midi init again");
+    CHECK(audio_dump_open(choppy) == 0, "choppy wav");
+    CHECK(audio_test_play_mt(blob, bl) == 0, "score starts under a choppy clock");
+    /* Irregular chunks, the way a vsync loop delivers audio when the frame time wanders. */
+    for (i = 0; i < N; ) {
+        int step = (i % 5 == 0) ? 17 : (i % 5 == 1) ? 3 : (i % 5 == 2) ? 400 : (i % 5 == 3) ? 48 : 90;
+        if (i + step > N) step = N - i;
+        audio_render(step);
+        i += step;
+    }
+    audio_dump_close();
+    a = wav_pcm(steady, &na);
+    c = wav_pcm(choppy, &nc);
+    CHECK(a && c && na == N && nc == N, "both renders are %d samples (got %d and %d)", N, na, nc);
+    {
+        int oa = -1, oc = -1;
+        if (a) for (i = 0; i < na; i++) if (a[i] > 500 || a[i] < -500) { oa = i; break; }
+        if (c) for (i = 0; i < nc; i++) if (c[i] > 500 || c[i] < -500) { oc = i; break; }
+        /* The note must start on the same sample. A clock that waits for the
+         * caller's chunk would move it. Envelope steps inside the synth may
+         * differ later; the attack does not. */
+        CHECK(oa == oc && oa > 0, "the attack is sample %d steady and %d choppy", oa, oc);
+    }
+    if (a) {
+        for (i = 0; i < na; i++) if (a[i] == 32767 || a[i] == -32768 || a[i] >= 30000 || a[i] <= -30000) pinned++;
+        CHECK(pinned == 0, "six loud parts are soft-clipped, not slammed to the rail (%d samples)", pinned);
+        acc = 0;
+        for (i = 0; i < na; i++) acc += (double)a[i] * a[i];
+        CHECK(sqrt(acc / na) > 1000.0, "the score is actually audible");
+    }
+    /* Note-offs: stop and the release must die, not keep the square wave. */
+    audio_set_music(MUS_MIDI, sf, NULL, NULL, 0);
+    audio_init(G_DIR, AUDIO_ADLIB, 0);
+    audio_dump_open("/tmp/zel_midi_tail.wav");
+    audio_test_play_mt(blob, bl);
+    audio_render(4000);
+    audio_music_stop();
+    audio_render(8000);
+    audio_dump_close();
+    free(a);
+    a = wav_pcm("/tmp/zel_midi_tail.wav", &na);
+    if (a && na > 8000) {
+        acc = 0;
+        for (i = na - 4000; i < na; i++) acc += (double)a[i] * a[i];
+        CHECK(sqrt(acc / 4000) < 200.0, "after stop the notes release (tail rms %.0f)", sqrt(acc / 4000));
+    } else CHECK(0, "tail wav");
+    free(a); free(c);
+    audio_shutdown();
+    audio_set_music(MUS_AUTO, NULL, NULL, NULL, 0);
+}
+
 int main(int argc, char **argv)
 {
     const char *dir = argc > 1 ? argv[1] : "../zeliard";
@@ -1356,6 +1477,7 @@ int main(int argc, char **argv)
     size_t len;
     uint8_t *probe;
     t_midi();
+    t_midi_smooth();
     probe = sar_load(dir, 2, 85, 1, &len);
     if (!probe) {
         fprintf(stderr, "  (ZELRES3.SAR not available in %s: skipping the data-backed audio checks)\n", dir);
