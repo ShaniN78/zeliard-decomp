@@ -247,6 +247,23 @@ static int parse_key(const char *rel, int *kind, int *a, int *b, int *logical)
     if (!strcmp(rel, "screen/frame.png")) { *kind = HD_SCREEN; *logical = 320; return 1; }
     if (!strcmp(rel, "mouth/roka.png")) { *kind = HD_MOUTH; *logical = 224; return 1; }
     if (!strcmp(rel, "ui/encounter.png")) { *kind = HD_ENCNT; *logical = 224; return 1; }
+    /* Extra spells and weapons (extra.h).  The indexed picture still uses an
+     * original sprite; the PNG replaces it when one was loaded. */
+    {
+        int id = 0, n = 0;
+        if (sscanf(rel, "extra/spell/%d.png%n", &id, &n) == 1 && rel[n] == 0 && id > 0) {
+            *kind = HD_EXTRA; *a = 1; *b = id; *logical = 16; return 1;
+        }
+        if (sscanf(rel, "extra/proj/%d.png%n", &id, &n) == 1 && rel[n] == 0 && id >= 0) {
+            *kind = HD_EXTRA; *a = 2; *b = id; *logical = 16; return 1;
+        }
+        if (sscanf(rel, "extra/sword/%d.png%n", &id, &n) == 1 && rel[n] == 0 && id > 0) {
+            *kind = HD_EXTRA; *a = 3; *b = id; *logical = 32; return 1;
+        }
+        if (sscanf(rel, "extra/shield/%d.png%n", &id, &n) == 1 && rel[n] == 0 && id > 0) {
+            *kind = HD_EXTRA; *a = 4; *b = id; *logical = 16; return 1;
+        }
+    }
     return 0;
 }
 
@@ -669,7 +686,7 @@ static int playfield_kind(int kind)
     switch (kind) {
     case HD_TILE: case HD_DCHR: case HD_HERO: case HD_ENEMY:
     case HD_TOWN_TILE: case HD_TOWN_NPC: case HD_TOWN_HERO: case HD_TOWN_STRIP:
-    case HD_MOUTH: case HD_ENCNT:
+    case HD_MOUTH: case HD_ENCNT: case HD_EXTRA:
         return 1;
     default:
         return 0;

@@ -2,6 +2,7 @@
  * (docs/TOWN.md §8, docs/STATE_PAGE.md). */
 #include "sar.h"
 #include "player.h"
+#include "extra.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -71,11 +72,16 @@ int player_save_usr(Game *g, const char *dir, const char *name)
     if (n == 0) return -1;
     base[n] = 0;
     player_page_push(g);
+    uint8_t raw[256];
+    memcpy(raw, g->page, 256);
+    extra_scrub_save(g, raw);                 /* the file keeps a real sword/spell; extras go beside it */
     snprintf(path, sizeof path, "%s/%s.usr", dir, base);
     FILE *f = fopen(path, "wb");
     if (!f) return -1;
-    size_t w = fwrite(g->page, 1, 256, f);
+    size_t w = fwrite(raw, 1, 256, f);
     if (fclose(f) || w != 256) return -1;
+    if (extra_save_side(g, dir, base) != 0)
+        fprintf(stderr, "[extra] could not write %s.usr.extra\n", base);
     if (player_usr_saved_hook) player_usr_saved_hook(dir, base);    /* #55: save sync */
     return 0;
 }
@@ -96,5 +102,6 @@ int player_load_usr(Game *g, const char *dir, const char *name)
     if (r != 256) return -1;
     memcpy(g->page, buf, 256);
     player_page_pull(g);
+    extra_load_side(g, dir, base);
     return 0;
 }

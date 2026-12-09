@@ -58,7 +58,7 @@ struct Status {
 
     uint8_t   in_town;              /* ADF8 */
     uint8_t   pane;                 /* ADF9 */
-    uint8_t   magic_list[8];  int n_magic;    /* AE03 / ADFA */
+    uint8_t   magic_list[16]; int n_magic;    /* AE03 / ADFA; slots past 7 are extra spells */
     int       magic_cursor;         /* ADFB */
     uint8_t   item_list[8];   int n_items;    /* AE0A / ADFC */
     int       item_cursor;          /* ADFD */

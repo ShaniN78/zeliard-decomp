@@ -40,6 +40,7 @@
 #include "prompt.h"
 #include "config.h"
 #include "rpg.h"
+#include "extra.h"
 #include "sync.h"
 #include "synclife.h"
 #include "syncdlg.h"
@@ -2765,6 +2766,8 @@ static void usage(void)
         "              --frame-rate original, which is today's picture exactly).\n"
         "  --frame-log  print logic fps against presented fps.\n"
         "  --frame-selftest  hash a scripted replay at original, 60 Hz and 144 Hz and exit.\n"
+        "  --extra-content on|off   extra spells and weapons (window default on; a headless\n"
+        "              run stays on the original set unless this is on).  See docs/SPELLS_WEAPONS.md.\n"
         "  --jump-height N   rise cap in rows (0..64).  Default is the original 2, or 4 with\n"
         "              Feruza shoes (shoes still double N unless jump_shoes=0).  Conveyor kick\n"
         "              and the ice refill stay at the original cap unless --jump-couple.\n"
@@ -4549,7 +4552,8 @@ int main(int argc, char **argv)
     int have_scale = 0, have_fullscreen = 0, have_zoom = 0, have_smooth = 0, have_wide = 0, have_video = 0, have_filter = 0,
         have_aspect = 0, have_music = 0, have_speaker = 0, have_split = 0, have_lock = 0, have_fix_feather = 0, have_fast_talk = 0,
         have_speed = 0, have_modern = 0, have_mctl = 0, have_upscale = 0, have_jump = 0, have_fall = 0, have_couple = 0, have_shoes = 0,
-        have_fr = 0, have_ip = 0;
+        have_fr = 0, have_ip = 0, have_extra = 0;
+    int extra_on = 1;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--dir") && i + 1 < argc) dir = argv[++i];
         else if (!strcmp(argv[i], "--map") && i + 1 < argc) { map_idx = (int)strtol(argv[++i], NULL, 0); explicit_start = 1; }
@@ -4584,6 +4588,13 @@ int main(int argc, char **argv)
             have_ip = 1;
         }
         else if (!strcmp(argv[i], "--frame-log")) a.frame_log = 1;
+        else if (!strcmp(argv[i], "--extra-content") && i + 1 < argc) {
+            const char *v = argv[++i];
+            if (!strcmp(v, "on") || !strcmp(v, "1")) extra_on = 1;
+            else if (!strcmp(v, "off") || !strcmp(v, "0")) extra_on = 0;
+            else { fprintf(stderr, "--extra-content: expected on or off\n"); return 2; }
+            have_extra = 1;
+        }
         else if (!strcmp(argv[i], "--jump-height") && i + 1 < argc) {
             a.jump_height = atoi(argv[++i]);
             if (a.jump_height < 0 || a.jump_height > 64) { fprintf(stderr, "--jump-height: 0..64\n"); return 2; }
@@ -5062,6 +5073,29 @@ int main(int argc, char **argv)
         g->wide_req = (uint8_t)wide_sim_e(&a);                          /* #126 step 5: --wide / wide= run the wide simulation */
     }
 
+    /* Extra spells and weapons.  A window defaults to on (extra_content=off
+     * in zeliard.ini restores the original set).  Headless runs, including
+     * --frame-selftest above and make verify, stay on the original set unless
+     * --extra-content on is passed, so their hashes do not move. */
+    extra_reset();
+    {
+        char ep[CONFIG_PATH_MAX];
+        extra_load_file("extra.ini");
+        const char *ex = shell_exe_dir();
+        if (ex && *ex) {
+            snprintf(ep, sizeof ep, "%s/extra.ini", ex);
+            extra_load_file(ep);
+            snprintf(ep, sizeof ep, "%s/mods/extra.ini", ex);
+            extra_load_file(ep);
+        }
+        if (cfg.mods[0]) { snprintf(ep, sizeof ep, "%s/extra.ini", cfg.mods); extra_load_file(ep); }
+        extra_load_file("mods/extra.ini");
+    }
+    if (a.headless) extra_set_enabled(have_extra && extra_on);
+    else if (have_extra) extra_set_enabled(extra_on);
+    else extra_set_enabled(cfg.extra_content != 0);
+    if (extra_enabled() && !a.headless)
+        fprintf(stderr, "[extra] extra spells and weapons are on (extra_content=off for the original set)\n");
     snprintf(g->player_name, sizeof g->player_name, "%s", save_name);    /* FF6C..FF73 */
     if (load_name && player_load_usr(g, sh->dir, load_name) == 0) {      /* town.bin 7592 restore_game */
         /* 7695 leaves the chosen file's name in FF6C (75C6 builds NAME.USR

@@ -5,6 +5,7 @@
 #include "audio.h"
 #include "gfx.h"
 #include "rpg.h"
+#include "extra.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -13,6 +14,7 @@
 /* 0x7685 */
 void hero_damage(Game *g, unsigned dmg)
 {
+    dmg = extra_mitigate(g, dmg);   /* the Escudo ward; returns dmg unchanged when it is off */
     g->hp = (uint16_t)(g->hp > dmg ? g->hp - dmg : 0);
 }
 
@@ -81,6 +83,11 @@ void hero_die(Game *g)
 /* 0x9851  vec 28 */
 uint8_t damage_for_source(const Game *g, uint8_t src)
 {
+    if (src == EXTRA_HIT_SRC) return extra_spell_hit_damage();          /* 0 when extra content is off */
+    if (src == 1) {
+        uint8_t xd = extra_sword_damage(g);                             /* 0 for swords 1..6 and when off */
+        if (xd) return xd;
+    }
     static const uint8_t sword_base[6] = {1, 2, 4, 8, 0x20, 0x7F};      /* 98B8 */
     static const uint8_t magic_base[7] = {2, 4, 8, 0x10, 0x20, 0x40, 0xFF};  /* 98BE */
     unsigned half = g->level >> 1;
@@ -214,8 +221,13 @@ static const Cellofs *sword_shape(const Game *g)
     else idx = (((unsigned)g->attack_var | bl) + (g->attack_type ? 6u : 0u)) & 0xFE;   /* 6F57 */
     idx = (idx >> 1) & 0x0F;
     if ((idx & 7) > 5) return NULL;
-    int sw = g->sword ? g->sword : 1; if (sw > 6) sw = 6;
-    return SWORD_SHAPE[SWORD_SECTION[sw - 1]][(idx & 7) + (idx & 8 ? 6 : 0)];
+    int sw = g->sword ? g->sword : 1;
+    int sec;
+    if (sw > 6) {
+        sec = extra_sword_section(sw);          /* -1 when extra content is off: the old clamp to sword 6 */
+        if (sec < 0) { sw = 6; sec = SWORD_SECTION[sw - 1]; }
+    } else sec = SWORD_SECTION[sw - 1];
+    return SWORD_SHAPE[sec][(idx & 7) + (idx & 8 ? 6 : 0)];
 }
 
 /* The *renderer* runs the swing: gfmcga 3E34 (vector [3006]) increments
@@ -279,6 +291,7 @@ void sword_apply(Game *g)
 {
     if (!g->attacking) return;
     if (g->boss_map && g->boss_cutscene) return;
+    extra_sword_swing(g);                       /* Tempest's spark; no-op for the original six */
     const Cellofs *sh = sword_shape(g);
     if (!sh) return;
     int base = game_hero_cell(g) + (g->crouching ? ring_w(g) : 0);         /* 6F21: origin one row lower when crouched */
@@ -291,6 +304,7 @@ void sword_apply(Game *g)
         if (o->type & 0x20) continue;
         if (o->hit & 0x20) continue;
         o->hit = (uint8_t)((o->hit & 0xE0) | 0x40 | 1);
+        extra_on_sword_hit(g);                  /* Dawn's leech; no-op for the original six */
     }
 }
 

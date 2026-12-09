@@ -9,6 +9,7 @@
  * the text, the names, the descriptions and the price tables are read out of
  * ZELRES2[10..17] at the documented addresses instead of being retyped. */
 #include "shop.h"
+#include "extra.h"
 #include "enemy.h"
 #include "render.h"
 #include "audio.h"
@@ -494,6 +495,8 @@ static void print_str(Shop *s, const char *str)
 
 static void print_name(Shop *s, int id)
 {
+    const char *xn = extra_menu_label(id);
+    if (xn) { print_str(s, xn); return; }
     unsigned a = name_addr(s, id);
     const uint8_t *p = imgp(s, a);
     if (!p) return;
@@ -569,7 +572,9 @@ static void menu_draw_icons(Shop *s, int first, int rows)
         int id = s->ids[first + r];
         int y = s->my + r * 10;
         vid_window(s->fb, 0, s->mx4 + 3, y, s->mw4, 9);
-        const uint8_t *p = imgp(s, name_addr(s, id));
+        const char *xn = extra_menu_label(id);
+        if (xn) vid_label_asciiz(s->fb, s->font, xn, s->mx4 + 3, y + 1, 0);
+        const uint8_t *p = xn ? NULL : imgp(s, name_addr(s, id));
         if (p) {
             char buf[48];
             int n = 0;
@@ -977,9 +982,17 @@ static void armr_build(Shop *s, int shields, uint8_t *list, int *n)
     uint8_t mask = s->g->page[(shields ? P_SHIELD_STOCK : P_SWORD_STOCK) + s->town_id - 1];
     *n = 0;
     for (int i = 0; i < 6; i++) if (mask & (0x80 >> i)) list[(*n)++] = (uint8_t)i;
+    extra_append_gear(shields, s->town_id, s->g, list, n, 16);
 }
 
-static uint8_t armr_swords[6], armr_shields[6];
+static uint32_t gear_price(const Shop *s, int shields, int zero_based)
+{
+    uint32_t p = 0;
+    if (extra_row_price(shields, s->town_id, zero_based, &p)) return p;
+    return shop_price(s, zero_based + (shields ? 6 : 0));
+}
+
+static uint8_t armr_swords[16], armr_shields[16];
 static int armr_nsw, armr_nsh;
 
 static void armr_clear_menu(Shop *s) { vid_window(s->fb, 0, 0x27, 0x17, 0x1C, 0x41); }
@@ -1003,20 +1016,23 @@ static void armr_buy(Shop *s, int shields)
     s->cursor_list = row;
     int id = s->ids[row + s->mscroll] - base;                   /* 0-based sword/shield */
     armr_clear_menu(s); s->mprices = 0;
+    int spell = !shields && extra_is_spell_row(id);
     /* Tumba withholds the Knight's sword until the Crest of Glory is traded */
     if (!shields && id == 3 && !(s->g->page[P_CREST_FLAGS] & 2) && s->town_id == 5) { say(s, 0xB24C); return; }
     say(s, 0xB0DC); print_text(s);                              /* "Oh, the " */
     s->names_tbl = 0xAD05;
     print_name(s, id + base);
     print_text(s);                                              /* "?/" */
-    uint32_t price = shop_price(s, id + base);
+    uint32_t price = gear_price(s, shields, id);
     if (!gold_can_pay(s, price)) { say(s, shields ? 0xAF54 : 0xAF54); return; }
     say(s, 0xB106); print_text(s); print_number(s, price); print_text(s);   /* "That will be N golds./" */
     uint32_t trade = 0;
     int old = shields ? s->g->shield : s->g->sword;
-    if (old) {
+    if (old && !spell) {
         say(s, 0xB046); print_text(s);                          /* "I'll give you " */
-        trade = shop_price(s, old - 1 + base) >> 1;
+        uint32_t full = 0;
+        if (extra_equip_price(shields, s->town_id, old, &full)) trade = full >> 1;
+        else trade = shop_price(s, old - 1 + base) >> 1;
         print_number(s, trade);
         print_text(s);                                          /* " golds ... trade-in." */
     }
@@ -1028,17 +1044,29 @@ static void armr_buy(Shop *s, int shields)
     say(s, 0xAE1C);
     gold_pay(s, price);
     shop_gold_add(s, trade);
-    if (old) s->g->page[(shields ? P_SHIELD_STOCK : P_SWORD_STOCK) + s->town_id - 1] |= BIT_OF_ID[old - 1];
-    if (shields) {
-        s->g->shield = (uint8_t)(id + 1);
-        s->g->hud_panels |= 2;                                  /* A69A: its [2004] trough */
-        s->g->shield_hp = SHIELD_HP[id];
-        s->g->page[P_SHIELD_MAX] = (uint8_t)s->g->shield_hp;
-        s->g->page[P_SHIELD_MAX + 1] = (uint8_t)(s->g->shield_hp >> 8);
+    if (old >= 1 && old <= 6) s->g->page[(shields ? P_SHIELD_STOCK : P_SWORD_STOCK) + s->town_id - 1] |= BIT_OF_ID[old - 1];
+    if (spell) {
+        extra_learn_id(s->g, extra_spell_id_from_row(id));
+        armr_build(s, 0, armr_swords, &armr_nsw);
+    } else if (shields) {
+        if (id >= 6) extra_buy_shield(s->g, id + 1);
+        else {
+            if (s->g->shield > 6) extra_note_vanilla_shield(s->g);
+            s->g->shield = (uint8_t)(id + 1);
+            s->g->hud_panels |= 2;                              /* A69A: its [2004] trough */
+            s->g->shield_hp = SHIELD_HP[id];
+            s->g->page[P_SHIELD_MAX] = (uint8_t)s->g->shield_hp;
+            s->g->page[P_SHIELD_MAX + 1] = (uint8_t)(s->g->shield_hp >> 8);
+            extra_note_vanilla_shield(s->g);
+        }
         armr_build(s, 1, armr_shields, &armr_nsh);
+    } else if (id >= 16) {
+        extra_buy_sword(s->g, id - 16 + 7);
+        armr_build(s, 0, armr_swords, &armr_nsw);
     } else {
         s->g->sword = (uint8_t)(id + 1);
         if (s->g->sword == 6) s->g->page[P_SWORD_STOCK + s->town_id - 1] &= (uint8_t)~0x04;   /* unique */
+        extra_note_vanilla_sword(s->g);
         armr_build(s, 0, armr_swords, &armr_nsw);
     }
 }
@@ -1080,6 +1108,8 @@ static void armr_explain(Shop *s)                               /* A759 */
     int id = s->ids[row + s->mscroll];
     armr_clear_menu(s);
     say(s, 0xB0DD); print_text(s); print_name(s, id); print_text(s);
+    const char *bl = extra_menu_blurb(id);
+    if (bl) { print_str(s, bl); return; }
     say(s, img16(s, 0xB3DE + 2u * (unsigned)id));               /* the description */
 }
 
@@ -1132,6 +1162,7 @@ static void armr_action(Shop *s, uint8_t op)
         armr_clear_menu(s);
         say(s, 0xB375);
         s->g->sword = 4; s->g->page[P_GLORY_CREST] = 0;
+        extra_note_vanilla_sword(s->g);
         s->g->page[P_SWORD_STOCK + 4] &= (uint8_t)~0x10;
         s->g->page[P_CREST_FLAGS] |= 2;
         return;
@@ -1540,6 +1571,7 @@ void sage_level_up(Shop *s)                                     /* A2B4 */
     g->max_hp = g->hp = hp;
     memcpy(g->magic_max, mg, 7);
     memcpy(g->magic_count, mg, 7);
+    extra_on_level_up(g);
     int prev = g->level - 1; if (prev > 15) prev = 15; if (prev < 0) prev = 0;
     unsigned spent = EXP_NEXT[prev];
     g->exp = (uint16_t)(g->exp > spent ? g->exp - spent : 0);

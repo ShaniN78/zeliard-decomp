@@ -12,6 +12,7 @@
 #include "sar.h"
 #include "player.h"
 #include "enemy.h"
+#include "extra.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -143,17 +144,33 @@ void itemp_hud(uint8_t *fb, const ItemPics *p, const TextFont *f, const Game *g)
     if (!p || !p->loaded) return;
     /* GAME.BIN A195/A1A7/A1B9 each `test byte [..],0xff / jz`: an empty slot is
      * not drawn at all, it keeps the white frame mole.bin painted there. */
-    if (g->sword)     itemp_sword(fb, p, g->sword - 1, 0x18, 0xAB);        /* (192,171) */
-    if (g->magic_sel) itemp_icon(fb, p, 3, g->magic_sel - 1, 0x37, 0xA4);  /* (222,164) */
-    if (g->shield)    itemp_icon(fb, p, 1, g->shield - 1, 0x3E, 0xA4);     /* (250,164) */
+    if (g->sword) {
+        int idx = g->sword - 1;
+        if (g->sword > 6 && extra_sword_name(g->sword, 0)) idx = extra_sword_icon(g->sword);
+        itemp_sword(fb, p, idx, 0x18, 0xAB);                               /* (192,171) */
+        if (g->sword > 6) extra_note_icon(EXTRA_HD_SWORD, g->sword, 0x18 * 8, 0xAB, 32, 32);
+    }
+    if (g->magic_sel) {
+        int idx = g->magic_sel <= 7 ? g->magic_sel - 1 : extra_spell_icon(g->magic_sel);
+        itemp_icon(fb, p, 3, idx, 0x37, 0xA4);                             /* (222,164) */
+        if (g->magic_sel > 7) extra_note_icon(EXTRA_HD_SPELL, g->magic_sel, 0x37 * 4 + 2, 0xA4, 16, 16);
+    }
+    if (g->shield) {
+        int idx = g->shield <= 6 ? g->shield - 1 : extra_shield_icon(g->shield);
+        itemp_icon(fb, p, 1, idx, 0x3E, 0xA4);                             /* (250,164) */
+        if (g->shield > 6) extra_note_icon(EXTRA_HD_SHIELD, g->shield, 0x3E * 4 + 2, 0xA4, 16, 16);
+    }
     /* [2018]/[201A] draw only the 6x7 boxes; the trough round each counter is
      * whatever earlier code left in the HUD strip (Game.hud_panels): a
      * [2004] style-0 trough, bh 0xAA / 0xC6, bl 0x1C, 0x17 columns — black
      * column + top row, 0x05 fill, 0x2D lip at (218..241 / 246..269, 186..195). */
     if ((g->hud_panels & 1) && g->magic_sel) vid_gauge_bar(fb, 0xAA, 0x1C, 0x17);
     if ((g->hud_panels & 2) && g->shield)    vid_gauge_bar(fb, 0xC6, 0x1C, 0x17);
-    if (g->magic_sel)                                                      /* [2018] */
-        hud_count(fb, f, g->magic_count[g->magic_sel - 1], 0x37);          /* 23EA */
+    if (g->magic_sel) {                                                    /* [2018] */
+        unsigned cnt = g->magic_sel <= 7 ? g->magic_count[g->magic_sel - 1]
+                                         : (unsigned)extra_magic_charges(g);
+        hud_count(fb, f, cnt, 0x37);                                       /* 23EA */
+    }
     if (g->shield)                                                         /* [201A] */
         hud_count(fb, f, g->shield_hp, 0x3E);                              /* 2410 */
 }
@@ -244,8 +261,12 @@ static void cursor_frame(Status *s, int colour, int x4, int y)
         for (int c = 0; c < 20; c++)
             if (r < 2 || r >= 18 || c < 2 || c >= 18) spx(s->fb, x4 * 4 + c, y + r, v);
 }
+/* Seven original icons sit 32 px apart.  Extra spells tighten the row so they
+ * still fit; n_magic never passes 7 unless one was learned, so the original
+ * screen is unchanged. */
+static int magic_step(const Status *s) { return s->n_magic > 7 ? 6 : 8; }
 static void magic_cursor(Status *s, int colour)
-{ cursor_frame(s, colour, MAGIC_ICON_X4 + s->magic_cursor * 8, MAGIC_CUR_Y); }
+{ cursor_frame(s, colour, MAGIC_ICON_X4 + s->magic_cursor * magic_step(s), MAGIC_CUR_Y); }
 static void item_cursor(Status *s, int colour)
 { cursor_frame(s, colour, ITEM_ICON_X4 + s->item_cursor * 5, ITEM_CUR_Y); }
 static void potion_cursor(Status *s, int colour)
@@ -266,16 +287,31 @@ static int index_of(const uint8_t *list, int n, uint8_t v)
 /* ======================================================================== */
 
 /* A929 draw_magic_counts: "nnn" over "(mmm)" under each spell icon */
+static const char *magic_label(int id)
+{
+    if (id >= 1 && id <= 7) return MAGIC_NAME[id - 1];
+    const char *n = extra_spell_name(id);
+    return n ? n : "";
+}
+static void magic_charges(const Game *g, int id, unsigned *cnt, unsigned *mx)
+{
+    if (id >= 1 && id <= 7) { *cnt = g->magic_count[id - 1]; *mx = g->magic_max[id - 1]; return; }
+    *cnt = (unsigned)extra_charges_of(id);
+    *mx = (unsigned)extra_max_of(id);
+}
 static void draw_magic_counts(Status *s)
 {
+    int step = magic_step(s);
     for (int i = 0; i < s->n_magic; i++) {
-        int x4 = 0x0E + i * 8, y = 0x2E;
-        int n = s->magic_list[i] - 1;
+        int x4 = 0x0E + i * step, y = 0x2E;
+        int id = s->magic_list[i];
+        unsigned cnt, mx;
+        magic_charges(s->g, id, &cnt, &mx);
         win(s, 0, x4, y, 5, 8);                                     /* A94B */
-        snum(s, s->g->magic_count[n], 3, x4, y, 1);                 /* A960 */
+        snum(s, cnt, 3, x4, y, 1);                                  /* A960 */
         int y2 = y + 9;                                             /* A964 */
         vid_putchar(s->fb, s->font, '(', 4, (x4 - 2) * 4 + 2, y2);  /* A978 */
-        snum(s, s->g->magic_max[n], 3, x4, y2, 4);                  /* A98D */
+        snum(s, mx, 3, x4, y2, 4);                                  /* A98D */
         vid_putchar(s->fb, s->font, ')', 4, (x4 + 4) * 4 - 1, y2);  /* A9A0 */
     }
 }
@@ -301,13 +337,22 @@ static const char STALE_MAGIC_TOWN[] =
 static void draw_magic_row(Status *s)
 {
     if (!s->n_magic) { sputs(s, S_NOTHING, 0x9E, 0x12, 1); return; }         /* A91C */
-    for (int i = 0; i < s->n_magic; i++)
-        itemp_icon(s->fb, s->pics, 3, s->magic_list[i] - 1, MAGIC_ICON_X4 + i * 8, MAGIC_ICON_Y);
+    int step = magic_step(s);
+    for (int i = 0; i < s->n_magic; i++) {
+        int id = s->magic_list[i];
+        int icon = (id >= 1 && id <= 7) ? id - 1 : extra_spell_icon(id);
+        int x4 = MAGIC_ICON_X4 + i * step;
+        itemp_icon(s->fb, s->pics, 3, icon, x4, MAGIC_ICON_Y);
+        if (id > 7) extra_note_icon(EXTRA_HD_SPELL, id, x4 * 4 + 2, MAGIC_ICON_Y, 16, 16);
+    }
     draw_magic_counts(s);
-    s->magic_cursor = index_of(s->magic_list, 7, s->g->magic_sel);           /* A8D7 */
+    /* A8D7 scans seven slots when that is the whole row, so a selection that
+     * is not in the list still lands on the last of those seven. */
+    int scan = s->n_magic > 7 ? s->n_magic : 7;
+    s->magic_cursor = index_of(s->magic_list, scan, s->g->magic_sel);
     magic_cursor(s, 5);
     /* A919 jmp AA2B: unconditional; magic_sel == 0 prints the overlay bytes */
-    if (s->g->magic_sel) sputs(s, MAGIC_NAME[s->g->magic_sel - 1], 0x9E, 0x12, 1);
+    if (s->g->magic_sel) sputs(s, magic_label(s->g->magic_sel), 0x9E, 0x12, 1);
     else sputs(s, s->in_town ? STALE_MAGIC_TOWN : STALE_MAGIC_CAVE, 0x9E, 0x12, 1);
 }
 /* A6D1 draw_item_row */
@@ -358,11 +403,23 @@ static void draw_equipment(Status *s)
         vid_label_asciiz(s->fb, s->font, SWORD_NAME[g->sword - 1][0], 0x34, 0x4E, 0);
         vid_label_asciiz(s->fb, s->font, SWORD_NAME[g->sword - 1][1], 0x34, 0x56, 0);
         draw_power(s);
+    } else if (g->sword > 6 && extra_sword_name(g->sword, 0)) {
+        itemp_sword(s->fb, s->pics, extra_sword_icon(g->sword), 0x17, 0x4D);
+        vid_label_asciiz(s->fb, s->font, extra_sword_name(g->sword, 0), 0x34, 0x4E, 0);
+        vid_label_asciiz(s->fb, s->font, extra_sword_name(g->sword, 1), 0x34, 0x56, 0);
+        extra_note_icon(EXTRA_HD_SWORD, g->sword, 0x17 * 8, 0x4D, 32, 32);
+        draw_power(s);
     }
     if (g->shield && g->shield <= 6) {                                       /* A789 */
         itemp_icon(s->fb, s->pics, 1, g->shield - 1, 0x2E, 0x61);
         vid_label_asciiz(s->fb, s->font, SHIELD_NAME[g->shield - 1][0], 0x34, 0x61, 0);
         vid_label_asciiz(s->fb, s->font, SHIELD_NAME[g->shield - 1][1], 0x34, 0x69, 0);
+        draw_shield_hp(s);
+    } else if (g->shield > 6 && extra_shield_name(g->shield, 0)) {
+        itemp_icon(s->fb, s->pics, 1, extra_shield_icon(g->shield), 0x2E, 0x61);
+        vid_label_asciiz(s->fb, s->font, extra_shield_name(g->shield, 0), 0x34, 0x61, 0);
+        vid_label_asciiz(s->fb, s->font, extra_shield_name(g->shield, 1), 0x34, 0x69, 0);
+        extra_note_icon(EXTRA_HD_SHIELD, g->shield, 0x2E * 4 + 2, 0x61, 16, 16);
         draw_shield_hp(s);
     }
     if (g->keys) {                                                           /* A7C0 */
@@ -389,6 +446,7 @@ void status_build_lists(Status *s)
     Game *g = s->g;
     s->n_magic = 0;                                                          /* A033 */
     for (int n = 1; n <= 7; n++) if (g->page[P_SPELLS + n - 1]) s->magic_list[s->n_magic++] = (uint8_t)n;
+    s->n_magic = extra_list_spells(g, s->magic_list, s->n_magic, 16);
     int c = 0;                                                               /* A052 */
     s->item_list[0] = 0;
     for (int i = 0; i < 5; i++) if (g->page[0xA1 + i]) s->item_list[1 + c++] = g->page[0xA1 + i];
@@ -408,8 +466,9 @@ void status_select_magic(Status *s)
 {
     s->g->magic_sel = s->magic_list[s->magic_cursor];
     s->g->page[0x9D] = s->g->magic_sel;
+    extra_note_magic(s->g);
     win(s, 0, 0x27, 0x11, 0x10, 0x09);
-    if (s->g->magic_sel) sputs(s, MAGIC_NAME[s->g->magic_sel - 1], 0x9E, 0x12, 1);
+    if (s->g->magic_sel) sputs(s, magic_label(s->g->magic_sel), 0x9E, 0x12, 1);
 }
 /* A228 item_select: the chosen key item becomes the *worn* one ([9E]) */
 void status_select_item(Status *s)
@@ -508,10 +567,12 @@ int status_use_potion(Status *s)
         break;
     case 2:                                                                  /* A496 Elixir */
         if (!g->magic_sel) break;
+        if (extra_refill_selected(g)) break;
         g->magic_count[g->magic_sel - 1] = g->magic_max[g->magic_sel - 1];
         break;
     case 3:                                                                  /* A4BE Chikara */
         memcpy(g->magic_count, g->magic_max, 7);
+        extra_refill_all(g);
         break;
     case 4:                                                                  /* A52C Magia Stone */
         orbs_arm(g, 4, 1, 0x50);
@@ -520,6 +581,7 @@ int status_use_potion(Status *s)
         g->orbs[2].speed = 0xFF; g->orbs[3].speed = 1;
         break;
     case 5:                                                                  /* A4EA Holy Water */
+        if (extra_holy_water(g)) break;
         if (!g->shield || g->shield > 6) break;
         g->shield_hp = (uint16_t)(g->shield_hp + HOLY_WATER[g->shield - 1]);
         {
