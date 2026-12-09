@@ -118,7 +118,10 @@ static void draw_hero_frame(uint8_t *fb, const HeroGfx *h, const uint8_t *pal16,
         int slot = slot0 + i;
         int cx = hx + (slot % 3) * 8, cy = hy + (slot / 3) * 8;
         blit2r(fb, &h->cell[cell], pal16, cx, cy);
-        note_mask(HD_HERO, 0, cell, cx, cy, h->cell[cell].mask);
+        /* `a` is the PAL2BPP row (0 normal, 3 hit flash).  Matched exactly,
+         * so tables 1 and 2, and a flash frame with no flash PNG, keep the
+         * original pixels rather than the table-0 cell. */
+        note_mask(HD_HERO, (int)((pal16 - PAL2BPP[0]) / 16), cell, cx, cy, h->cell[cell].mask);
     }
 }
 

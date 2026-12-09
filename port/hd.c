@@ -122,6 +122,13 @@ static int parse_key(const char *rel, int *kind, int *a, int *b, int *logical)
         *b = cell;
         return 1;
     }
+    /* Table 3 is the hit flash.  It has to be tried before hero/cell_, and it
+     * does not share that file: find_img matches `a` exactly, so a missing
+     * flash PNG leaves the original pixels instead of the table-0 cell.
+     * Tables 1 and 2 have no names and likewise keep the original. */
+    if (strncmp(rel, "hero/flash/cell_", 16) == 0 && hex2(rel + 16, &cell) && !strcmp(rel + 18, ".png")) {
+        *kind = HD_HERO; *a = 3; *b = cell; return 1;
+    }
     if (strncmp(rel, "hero/cell_", 10) == 0 && hex2(rel + 10, &cell) && !strcmp(rel + 12, ".png")) {
         *kind = HD_HERO; *b = cell; return 1;
     }
@@ -136,6 +143,14 @@ static int parse_key(const char *rel, int *kind, int *a, int *b, int *logical)
     }
     if (strncmp(rel, "town/hero/cell_", 15) == 0 && hex2(rel + 15, &cell) && !strcmp(rel + 17, ".png")) {
         *kind = HD_TOWN_HERO; *b = cell; return 1;
+    }
+    /* set 0 is the y142 strip, set 1 is y150; each is fourteen 8 px slices. */
+    {
+        int n = 0;
+        if (sscanf(rel, "town/strip/%d/cell_%2x.png%n", &set, &cell, &n) == 2 && rel[n] == 0
+            && set >= 0 && set <= 1 && cell >= 0 && cell <= 0x0d) {
+            *kind = HD_TOWN_STRIP; *a = set; *b = cell; return 1;
+        }
     }
     if (!strcmp(rel, "screen/frame.png")) { *kind = HD_SCREEN; *logical = 320; return 1; }
     if (!strcmp(rel, "mouth/roka.png")) { *kind = HD_MOUTH; *logical = 224; return 1; }

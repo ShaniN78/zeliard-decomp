@@ -1184,6 +1184,22 @@ static void blit_cell8(uint8_t *fb, const Cell8 *c, const uint8_t sky[8][8],
  * 179 and -(48+179) are both 11 mod 14.  ckpd's far strip has the same
  * sign by construction; every underground capture is an entry frame, so
  * its phase is 0 and nothing measures it. */
+/* The two near-ground strips, offered to the HD layer as fourteen 8 px
+ * slices.  `which` is 0 at y142 and 1 at y150.  A slice that the 224 px
+ * window would cut is skipped, so that edge keeps the original pixels. */
+static void note_strip(int which, int y, int shift)
+{
+    if (!hd_active()) return;
+    shift = ((shift % 112) + 112) % 112;
+    for (int j = 0; j < 14; j++) {
+        for (int copy = -1; copy <= 2; copy++) {
+            int x = j * 8 + shift + copy * 112;
+            if (x < 0 || x + 8 > 224) continue;
+            hd_note(HD_TOWN_STRIP, which, j, 48 + x, y, 8, 8, NULL);
+        }
+    }
+}
+
 static void blit_strip(uint8_t *fb, const uint8_t strip[][112], int rows, int y, int shift)
 {
     shift = ((shift % 112) + 112) % 112;
@@ -1250,7 +1266,9 @@ void town_render(uint8_t *fb, const Town *t)
         if (bd->has_far) blit_strip(fb, bd->far14, 16, 14, -t->back_steps * 4 + f0);
         else for (int y = 14; y < bd->back_y0; y++) memset(fb + y * FB_W + 48, 0, 224);
         blit_strip(fb, bd->near142, 8, 142, -t->back_steps * 8 + f1);
+        note_strip(0, 142, -t->back_steps * 8 + f1);
         blit_strip(fb, bd->near150, 8, 150, -t->back_steps * 16 + f2);
+        note_strip(1, 150, -t->back_steps * 16 + f2);
     } else {
         for (int y = 14; y < TOWN_Y; y++) memset(fb + y * FB_W + 48, SKY_IDX, 224);
     }

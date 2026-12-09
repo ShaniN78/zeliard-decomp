@@ -14,14 +14,23 @@
  * Naming (hex cell ids, lowercase):
  *   tiles/mpp1/cell_01.png .. tiles/mpp9, mppa, mppb     cavern tiles, cells 01..3F
  *   tiles/dchr/cell_40.png                               shared decoration cells
- *   hero/cell_0a.png                                     fman.grp cells
+ *   hero/cell_0a.png                                     fman.grp cell, colour table 0
+ *   hero/flash/cell_0a.png                               the same cell on table 3 (hit flash)
  *   enemy/bank00/cell_03.png                             ENP / boss bank index
  *   town/tiles/0/cell_01.png                             cpat/mpat/dpat
  *   town/npc/0/cell_01.png                               mman/cman
  *   town/hero/cell_01.png                                tman.grp
+ *   town/strip/0/cell_00.png .. cell_0d.png              y142 near strip, 8 px slices
+ *   town/strip/1/cell_00.png .. cell_0d.png              y150 near strip
  *   screen/frame.png                                     full 320x200 furniture (RGBA; keep the playfield transparent)
  *   mouth/roka.png                                       cave-mouth backdrop
  *   ui/encounter.png                                     the boss "!" card
+ *
+ * The hero key matches the PAL2BPP table index exactly.  Table 0 is
+ * hero/cell_, table 3 is hero/flash/.  Tables 1 and 2 have no file, so those
+ * frames keep the original pixels.  A hit-flash frame with no flash PNG does
+ * not fall back onto the normal cell.  A strip slice that would be cut by
+ * the 224 px window is not noted, so that edge stays the original graphic.
  * Any multiple of the original cell (8, 16, 32, ...) is accepted.  The scale
  * used for the whole picture is the largest one loaded, capped at 6. */
 #ifndef ZEL_HD_H
@@ -38,7 +47,8 @@ enum {
     HD_TOWN_HERO,
     HD_SCREEN,
     HD_MOUTH,
-    HD_ENCNT
+    HD_ENCNT,
+    HD_TOWN_STRIP
 };
 
 int  hd_active(void);

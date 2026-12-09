@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include "video.h"
 #include "upscale.h"
 #include "hd.h"
@@ -23,6 +24,7 @@
 #include "sar.h"
 #include "render.h"
 #include "gfx.h"
+#include "town.h"
 
 static int checks, failures;
 static void ck(int ok, const char *fmt, ...)
@@ -610,6 +612,23 @@ static void t_upscale(void)
     ck(differ, "xbr2 and scale2x disagree on a diagonal step");
 }
 
+static int write_solid_png(const char *path, int r, int g, int b)
+{
+    uint8_t pix[8 * 8 * 3];
+    for (int i = 0; i < 64; i++) {
+        pix[i * 3] = (uint8_t)r;
+        pix[i * 3 + 1] = (uint8_t)g;
+        pix[i * 3 + 2] = (uint8_t)b;
+    }
+    return png_write_rgb(path, pix, 8, 8);
+}
+
+static int rgb_eq(const uint8_t *rgb, int w, int x, int y, int r, int g, int b)
+{
+    const uint8_t *p = rgb + ((size_t)y * (size_t)w + (size_t)x) * 3;
+    return p[0] == r && p[1] == g && p[2] == b;
+}
+
 static void t_hd(void)
 {
     printf("hd override     ");
@@ -699,6 +718,182 @@ static void t_hd(void)
           && out[3] == 0 && out[4] == 0 && out[5] == 255
           && out[6] == 0 && out[7] == 200 && out[8] == 0,
        "a transparent texel lets the checker behind show, and opaque texels cover it");
+
+    /* Town ground strips and the hero hit-flash key.  Synthetic PNGs only. */
+    ck((int)((PAL2BPP[0] - PAL2BPP[0]) / 16) == 0
+        && (int)((PAL2BPP[1] - PAL2BPP[0]) / 16) == 1
+        && (int)((PAL2BPP[2] - PAL2BPP[0]) / 16) == 2
+        && (int)((PAL2BPP[3] - PAL2BPP[0]) / 16) == 3,
+       "the hero colour-table index is the PAL2BPP row");
+    {
+        const char *root = "/tmp/zel_hd_hooks";
+        char path[256];
+        mkdir(root, 0755);
+        snprintf(path, sizeof path, "%s/town", root); mkdir(path, 0755);
+        snprintf(path, sizeof path, "%s/town/strip", root); mkdir(path, 0755);
+        snprintf(path, sizeof path, "%s/hero", root); mkdir(path, 0755);
+        snprintf(path, sizeof path, "%s/hero/flash", root); mkdir(path, 0755);
+        int wrote = 1;
+        for (int set = 0; set < 2; set++) {
+            snprintf(path, sizeof path, "%s/town/strip/%d", root, set);
+            mkdir(path, 0755);
+            for (int j = 0; j < 14; j++) {
+                int r = 20 + j * 12, g = set ? 160 : 30, b = 15 + set * 40;
+                snprintf(path, sizeof path, "%s/town/strip/%d/cell_%02x.png", root, set, j);
+                if (write_solid_png(path, r, g, b) != 0) wrote = 0;
+            }
+        }
+        snprintf(path, sizeof path, "%s/town/strip/2", root); mkdir(path, 0755);
+        snprintf(path, sizeof path, "%s/town/strip/2/cell_00.png", root);
+        if (write_solid_png(path, 255, 0, 255) != 0) wrote = 0;
+        snprintf(path, sizeof path, "%s/town/strip/0/cell_0e.png", root);
+        if (write_solid_png(path, 255, 0, 255) != 0) wrote = 0;
+        if (write_solid_png("/tmp/zel_hd_hooks/hero/cell_0a.png", 11, 22, 33) != 0) wrote = 0;
+        if (write_solid_png("/tmp/zel_hd_hooks/hero/flash/cell_0a.png", 44, 55, 66) != 0) wrote = 0;
+        if (write_solid_png("/tmp/zel_hd_hooks/hero/cell_0b.png", 77, 88, 99) != 0) wrote = 0;
+        ck(wrote, "synthetic strip and hero PNGs written");
+        hd_reset();
+        int added = hd_load(root);
+        ck(added == 14 * 2 + 3, "strip 00..0d and hero/flash parse; set 2 and cell 0e do not (%d)", added);
+
+        static TownMap map;
+        static TownTiles tiles;
+        static Town town;
+        TownBackdrop *bd = (TownBackdrop *)calloc(1, sizeof *bd);
+        ck(bd != NULL, "backdrop buffer");
+        if (bd) {
+            memset(&map, 0, sizeof map);
+            memset(&tiles, 0, sizeof tiles);
+            memset(&town, 0, sizeof town);
+            bd->loaded = 1;
+            bd->back_y0 = 14;
+            bd->back_y1 = 14;
+            town.back = bd;
+            town.map = &map;
+            town.tiles = &tiles;
+            town.hero_scr_col = -1;
+            uint8_t *pic = (uint8_t *)malloc((size_t)FB_W * FB_H * 3);
+            ck(pic != NULL, "composite buffer");
+            if (pic) {
+                memset(pic, 9, (size_t)FB_W * FB_H * 3);
+                town.back_steps = 0;
+                town_set_smooth(NULL);
+                town_render(fb, &town);
+                out = hd_composite(pic, FB_W, FB_H, &ow, &oh);
+                int aligned = out && ow == FB_W && oh == FB_H;
+                if (aligned) {
+                    for (int set = 0; set < 2 && aligned; set++) {
+                        int y = set ? 150 : 142;
+                        for (int j = 0; j < 14; j++) {
+                            int r = 20 + j * 12, g = set ? 160 : 30, b = 15 + set * 40;
+                            for (int copy = 0; copy < 2; copy++) {
+                                int x = 48 + j * 8 + copy * 112;
+                                if (!rgb_eq(out, FB_W, x, y, r, g, b)
+                                    || !rgb_eq(out, FB_W, x + 7, y + 7, r, g, b))
+                                    aligned = 0;
+                            }
+                        }
+                    }
+                }
+                ck(aligned, "shift 0 puts each strip slice on its 8 px column, twice");
+
+                town.back_steps = 1; /* y142 shifts by -8, y150 by -16 */
+                town_render(fb, &town);
+                memset(pic, 9, (size_t)FB_W * FB_H * 3);
+                out = hd_composite(pic, FB_W, FB_H, &ow, &oh);
+                ck(out && rgb_eq(out, FB_W, 48, 142, 20 + 1 * 12, 30, 15)
+                      && rgb_eq(out, FB_W, 48 + 104, 142, 20, 30, 15)
+                      && rgb_eq(out, FB_W, 48 + 216, 142, 20, 30, 15)
+                      && rgb_eq(out, FB_W, 48, 150, 20 + 2 * 12, 160, 55)
+                      && rgb_eq(out, FB_W, 48 + 96, 150, 20, 160, 55),
+                   "a negative shift wraps slices onto the left of the window");
+
+                SmoothOfs sm;
+                memset(&sm, 0, sizeof sm);
+                sm.active = 1;
+                sm.fx[1] = 4; /* y142 shift 4: the first slice starts at x 4 */
+                town.back_steps = 0;
+                town_set_smooth(&sm);
+                town_render(fb, &town);
+                town_set_smooth(NULL);
+                memset(pic, 1, (size_t)FB_W * FB_H * 3);
+                for (size_t i = 0; i < (size_t)FB_W * FB_H; i++) {
+                    pic[i * 3] = 1; pic[i * 3 + 1] = 2; pic[i * 3 + 2] = 3;
+                }
+                out = hd_composite(pic, FB_W, FB_H, &ow, &oh);
+                ck(out && rgb_eq(out, FB_W, 48, 142, 1, 2, 3)
+                      && rgb_eq(out, FB_W, 51, 142, 1, 2, 3)
+                      && rgb_eq(out, FB_W, 52, 142, 20, 30, 15)
+                      && rgb_eq(out, FB_W, 48, 150, 20, 160, 55),
+                   "a slice cut by the window keeps the original; the rest tracks the shift");
+            }
+            free(pic);
+            free(bd);
+        }
+
+        hd_begin();
+        uint8_t base[48 * 8 * 3];
+        for (int i = 0; i < 48 * 8; i++) { base[i * 3] = 9; base[i * 3 + 1] = 9; base[i * 3 + 2] = 9; }
+        uint8_t full[64];
+        memset(full, 1, sizeof full);
+        hd_note(HD_HERO, 0, 0x0a, 0, 0, 8, 8, full);
+        hd_note(HD_HERO, 3, 0x0a, 8, 0, 8, 8, full);
+        hd_note(HD_HERO, 3, 0x0b, 16, 0, 8, 8, full);
+        hd_note(HD_HERO, 0, 0x0b, 24, 0, 8, 8, full);
+        hd_note(HD_HERO, 1, 0x0a, 32, 0, 8, 8, full);
+        hd_note(HD_HERO, 2, 0x0a, 40, 0, 8, 8, full);
+        out = hd_composite(base, 48, 8, &ow, &oh);
+        ck(out && rgb_eq(out, 48, 0, 0, 11, 22, 33) && rgb_eq(out, 48, 24, 0, 77, 88, 99),
+           "hero/cell_ is colour table 0");
+        ck(out && rgb_eq(out, 48, 8, 0, 44, 55, 66), "hero/flash/cell_ is colour table 3");
+        ck(out && rgb_eq(out, 48, 16, 0, 9, 9, 9) && rgb_eq(out, 48, 32, 0, 9, 9, 9)
+              && rgb_eq(out, 48, 40, 0, 9, 9, 9),
+           "table 3 without a flash PNG, and tables 1 and 2, keep the original pixels");
+
+        static Game game;
+        static HeroGfx hero;
+        memset(&game, 0, sizeof game);
+        memset(&hero, 0, sizeof hero);
+        hero.ncells = 0x10;
+        hero.frame[0][0] = 0x0a;
+        hero.cell[0x0a].mask[0][0] = 1;
+        hero.cell[0x0b].mask[0][0] = 1;
+        game.walk_in = 0x1A;
+        game.walk_in_x = 48;
+        uint8_t *screen = (uint8_t *)malloc((size_t)FB_W * FB_H * 3);
+        ck(screen != NULL, "hero frame buffer");
+        if (screen) {
+            render_frame(fb, &game, &hero);
+            for (size_t i = 0; i < (size_t)FB_W * FB_H; i++) {
+                screen[i * 3] = 9; screen[i * 3 + 1] = 9; screen[i * 3 + 2] = 9;
+            }
+            out = hd_composite(screen, FB_W, FB_H, &ow, &oh);
+            ck(out && rgb_eq(out, FB_W, 48, 110, 11, 22, 33),
+               "a normal hero frame notes table 0 and shows hero/cell_");
+            game.hero_hit_flash = 0xFF;
+            render_frame(fb, &game, &hero);
+            out = hd_composite(screen, FB_W, FB_H, &ow, &oh);
+            ck(out && rgb_eq(out, FB_W, 48, 110, 44, 55, 66),
+               "a hit-flash frame notes table 3 and shows hero/flash/");
+            hero.frame[0][0] = 0x0b;
+            render_frame(fb, &game, &hero);
+            out = hd_composite(screen, FB_W, FB_H, &ow, &oh);
+            /* No matching PNG: the compositor leaves the caller's picture alone. */
+            ck(!out || rgb_eq(out, FB_W, 48, 110, 9, 9, 9),
+               "a hit-flash frame with no flash PNG does not show the normal cell");
+            game.hero_hit_flash = 1;
+            hero.frame[0][0] = 0x0a;
+            render_frame(fb, &game, &hero);
+            out = hd_composite(screen, FB_W, FB_H, &ow, &oh);
+            int plain = !out || rgb_eq(out, FB_W, 48, 110, 9, 9, 9);
+            game.hero_hit_flash = 2;
+            render_frame(fb, &game, &hero);
+            out = hd_composite(screen, FB_W, FB_H, &ow, &oh);
+            ck(plain && (!out || rgb_eq(out, FB_W, 48, 110, 9, 9, 9)),
+               "tables 1 and 2 keep the original pixels");
+            free(screen);
+        }
+    }
     hd_reset();
 }
 

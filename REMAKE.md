@@ -203,11 +203,13 @@ transparency in the PNG if you need a different outline.
 |---|---|
 | `tiles/mpp1/cell_01.png` … `mpp9`, `mppa`, `mppb` | that cavern bank's cell. `mpp1` is tileset 0; `mppa` and `mppb` are the last two |
 | `tiles/dchr/cell_40.png` | the shared decoration cells (index 0x40 and up) |
-| `hero/cell_0a.png` | one fman.grp cell. The original recolours these per frame; a PNG is the final colour |
+| `hero/cell_0a.png` | one fman.grp cell drawn with colour table 0. The original recolours these per frame; a PNG is the final colour |
+| `hero/flash/cell_0a.png` | the same cell on colour table 3, the hit flash. The table index is matched exactly, so this file is not used for a normal frame. Tables 1 and 2 have no file and keep the original pixels. A hit-flash frame with no flash PNG keeps the original pixels too; it does not show `hero/cell_` |
 | `enemy/bank00/cell_03.png` | enemy bank 0 is ENP1, then the boss banks alternate the way `port/gfx.c` lists them (`ENP_RES`) |
 | `town/tiles/0/cell_01.png` | 0 cpat, 1 mpat, 2 dpat |
 | `town/npc/0/cell_01.png` | 0 mman, 1 cman |
 | `town/hero/cell_01.png` | tman.grp |
+| `town/strip/0/cell_00.png` … `cell_0d.png` | the y142 near-ground strip, fourteen 8 px slices. Set 1 is the y150 strip. The strip scrolls with the town; a slice the 224 px window would cut stays the original graphic |
 | `screen/frame.png` | the stone frame and HUD furniture, ideally 320×200 with a **transparent playfield** |
 | `mouth/roka.png` | the cave-mouth backdrop (224×144) |
 | `ui/encounter.png` | the boss "!" card |
