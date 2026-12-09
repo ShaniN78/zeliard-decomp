@@ -286,10 +286,10 @@ static int write_solid(const char *path, int w, int h, uint8_t r, uint8_t g, uin
 static int grab_begin(const char *path, int *saved)
 {
     fflush(stderr);
-    *saved = dup(fileno(stderr));
+    *saved = dup(STDERR_FILENO);
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0 || *saved < 0) return 0;
-    dup2(fd, fileno(stderr));
+    dup2(fd, STDERR_FILENO);
     close(fd);
     return 1;
 }
@@ -298,7 +298,7 @@ static void grab_end(int saved)
 {
     fflush(stderr);
     if (saved >= 0) {
-        dup2(saved, fileno(stderr));
+        dup2(saved, STDERR_FILENO);
         close(saved);
     }
 }
@@ -456,7 +456,7 @@ static void t_muralla(void)
     parallax_reset();
     parallax_set_enabled(1);
     snprintf(cmd, sizeof cmd, "rm -rf %s/parallax && mkdir -p %s/parallax/town/muralla", root, root);
-    system(cmd);
+    if (system(cmd) != 0) ck(0, "narrow-sky folders");
     f = fopen("/tmp/zel_parallax_muralla/parallax/town/muralla/layers.ini", "w");
     if (f) {
         fputs("[layer]\nname=sky\nfile=sky.png\nfactor=0\nscale=4\nrepeat_x=0\nalpha=1\ny=0\n", f);
@@ -477,7 +477,7 @@ static void t_muralla(void)
     parallax_reset();
     parallax_set_enabled(1);
     snprintf(cmd, sizeof cmd, "rm -rf %s/parallax && mkdir -p %s/parallax/town/muralla/sub", root, root);
-    system(cmd);
+    if (system(cmd) != 0) ck(0, "backslash-path folders");
     f = fopen("/tmp/zel_parallax_muralla/parallax/town/muralla/layers.ini", "w");
     if (f) {
         fputs("[layer]\nfile=missing.png\nalpha=1\n[layer]\nfile=sub\\sky.png\nalpha=1\nscale=1\n", f);
