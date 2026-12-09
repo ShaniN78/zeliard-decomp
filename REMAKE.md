@@ -201,11 +201,13 @@ Layers are listed back to front, one `[layer]` each.
 | `factor` | horizontal scroll relative to the ground. `0` is a fixed sky, `0.5` matches the old far strip (4 px per step), `1` moves with the ground |
 | `factor_y` | the same for vertical camera movement. Towns do not scroll vertically |
 | `y` | output-pixel offset of this layer inside the window |
-| `repeat_x` | `on` (default) tiles the PNG horizontally |
+| `repeat_x` | `on`/`1` (default) tiles the PNG horizontally. `off`/`0` draws it once |
 | `autoscroll` | output pixels per second, added on top of the scroll. Wall-clock only |
-| `alpha` | `0`..`255`, or `0`..`1` |
+| `alpha` | `0` or `1` (or any decimal `0`..`1`) is a fraction of full opacity, so `alpha=1` is fully opaque. Integers `2`..`255` are bytes |
 | `blend` | `normal` (default) or `add` |
 | `scale` | PNG pixels per source pixel. Default 4 |
+
+A key the port does not know (`name=`, for example) is ignored, with a warning on stderr. A sheet that cannot be read is warned (`[parallax] town muralla: cannot load sky.png`) and left out. A set that loaded prints one line at startup, `[parallax] town muralla: 6 layers`.
 
 The picture is painted at the present scale, which is the HD composite scale
 times any integer upscaler. A 4× PNG lines up at HD scale 4. With no HD pack,
@@ -214,9 +216,13 @@ times any integer upscaler. A 4× PNG lines up at HD scale 4. With no HD pack,
 with neither, the same sampling runs on the 320×200 frame.
 
 When a town set exists, the original panorama and the far strip are not drawn.
-The near strips at y142 and y150, and the town tiles, stay on top. Sky holes
-in the top three tile rows show the layers. A cavern set is drawn only where
-the cell is 0. The wide cavern view is left on the original picture.
+The near strips at y142 and y150 stay on top. Sky holes in the top three tile
+rows show the layers. `parallax_sky=on` (the default) also treats town-tile
+pixels painted in the original navy sky, RGB (0, 0, 125), as holes, including
+the rows below those three, and the window grows to cover them. Sprites drawn
+over a tile are not holes. `parallax_sky=off` keeps the navy and the 88-row
+window. A cavern set is drawn only where the cell is 0. The wide cavern view
+is left on the original picture.
 
 ### Backdrop rectangle
 
@@ -229,6 +235,7 @@ strip and the next 72 as the ceiling; a replacement covers both.
 |---|---|---|
 | origin | (48, 14) | (192, 56) |
 | town backdrop | 224 × 88 | 896 × 352 |
+| with `parallax_sky` (through y141) | 224 × 128 | 896 × 512 |
 | underground split | 224 × 16 far, then 224 × 72 ceiling | 896 × 64, then 896 × 288 |
 | near strips, not replaced | y142..157, 224 × 16 | y568..631, 896 × 64 |
 | cavern playfield (cell 0) | (48, 14), 224 × 144 | (192, 56), 896 × 576 |
@@ -283,6 +290,7 @@ refills the ice-slide timer.
 | `frame_rate` | `original`, `vsync` (the windowed default), or a number 15..360. Logic stays on the original clock. See Video mode |
 | `interpolate` | `on` (default) lerps between logic steps. `off` shows each step whole. `frame_rate=original` ignores it |
 | `parallax` | `on` (default) draws `hd/parallax` layers. `off` keeps the original backdrop. See Parallax backgrounds |
+| `parallax_sky` | `on` (default) lets the layers show through navy town-tile sky, down to the near strips. `off` keeps that colour and the 88-row window |
 | `hd`, `mods` | folders of replacement PNGs |
 | `dir` | game folder, remembered from `--dir` |
 | `filter`, `scale`, `fullscreen`, `aspect`, `video` | the port's existing video keys |
