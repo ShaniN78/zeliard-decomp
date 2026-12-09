@@ -202,10 +202,22 @@ static void test_paint(void)
     uint8_t *pagebuf = malloc((size_t)DW * DH * 3);
     if (pagebuf) memcpy(pagebuf, big, (size_t)DW * DH * 3);
     const uint8_t *ppix = pagebuf ? rpg_paint(pagebuf, DW, DH, &big_page) : NULL;
-    mkdir("/opt/cursor/artifacts", 0777);
-    int wr = png_write_rgb("/opt/cursor/artifacts/rpg-hud.png", hpix, DW, DH);
-    int wp = ppix ? png_write_rgb("/opt/cursor/artifacts/rpg-character.png", ppix, DW, DH) : -1;
-    ck(wr == 0 && wp == 0, "screenshots written");
+    char shotdir[] = "/tmp/rpgshotXXXXXX";
+    char hudpath[64], pagepath[64];
+    int shot_ok = mkdtemp(shotdir) != NULL;
+    if (shot_ok) {
+        snprintf(hudpath, sizeof hudpath, "%s/hud.png", shotdir);
+        snprintf(pagepath, sizeof pagepath, "%s/page.png", shotdir);
+        shot_ok = png_write_rgb(hudpath, hpix, DW, DH) == 0
+               && ppix && png_write_rgb(pagepath, ppix, DW, DH) == 0;
+    }
+    ck(shot_ok, "screenshots written");
+    /* The PR copies these when the agent artifacts directory is present.
+     * CI has no such directory; a failed copy is not a test failure. */
+    if (access("/opt/cursor/artifacts", W_OK) == 0 && hpix && ppix) {
+        png_write_rgb("/opt/cursor/artifacts/rpg-hud.png", hpix, DW, DH);
+        png_write_rgb("/opt/cursor/artifacts/rpg-character.png", ppix, DW, DH);
+    }
     /* A glyph pixel is a solid scale-by-scale block, not a blend of its neighbours. */
     const uint8_t *a = hpix + ((size_t)(3 * S) * DW + (7 * S)) * 3;
     const uint8_t *b = hpix + ((size_t)(3 * S) * DW + (7 * S + S - 1)) * 3;
