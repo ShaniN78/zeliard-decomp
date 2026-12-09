@@ -53,8 +53,14 @@ enum {
 
 int  hd_active(void);
 void hd_reset(void);
-/* Add every PNG under `dir`.  A missing directory is not an error (returns 0). */
+/* Add every PNG under `dir`.  A missing directory is not an error (returns 0).
+ * Filenames are indexed immediately; the PNG is decoded the first time a
+ * frame samples it.  A valid hd/.cache.bin supplies the pixels in one read. */
 int  hd_load(const char *dir);
+/* 1 if the most recent hd_load copied pixels out of .cache.bin. */
+int  hd_cache_hit(void);
+/* PNG files inflated since that hd_load (lazy decodes included). */
+int  hd_decode_count(void);
 /* Register one image already decoded to RGBA.  The buffer is copied. */
 void hd_add_rgba(int kind, int a, int b, const uint8_t *rgba, int w, int h, int logical_w);
 /* Start a picture.  Notes from the previous picture are dropped. */

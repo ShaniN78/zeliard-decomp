@@ -242,14 +242,14 @@ static int load_layer_files(ParallaxSet *s, const char *dir)
         if (!s->layer[i].file[0]) continue;
         char path[512];
         snprintf(path, sizeof path, "%s/%s", dir, s->layer[i].file);
-        uint8_t *rgba = NULL;
         int w = 0, h = 0;
-        if (png_read_rgba(path, &rgba, &w, &h) != 0 || !rgba) {
+        if (png_peek_size(path, &w, &h) != 0) {
             fprintf(stderr, "[parallax] cannot read %s\n", path);
             continue;
         }
-        parallax_layer_rgba(s, i, rgba, w, h);
-        free(rgba);
+        snprintf(s->layer[i].path, sizeof s->layer[i].path, "%s", path);
+        s->layer[i].w = w;
+        s->layer[i].h = h;
         got++;
     }
     return got;
@@ -278,7 +278,8 @@ static int load_ini(int kind, const char *id, const char *dir)
     load_layer_files(s, dir);
     /* a layer with no pixels does not count as content */
     int w = 0;
-    for (int i = 0; i < s->n; i++) if (s->layer[i].rgba) s->layer[w++] = s->layer[i];
+    for (int i = 0; i < s->n; i++)
+        if (s->layer[i].rgba || s->layer[i].path[0]) s->layer[w++] = s->layer[i];
         else free(s->layer[i].rgba);
     s->n = w;
     if (!w) {
@@ -413,10 +414,26 @@ static int hole_at(int sx, int sy)
     return 0;
 }
 
-static void sample_layer(const ParallaxLayer *L, int present_scale, double time_s,
+static void ensure_layer(ParallaxLayer *L)
+{
+    if (L->rgba || !L->path[0]) return;
+    uint8_t *rgba = NULL;
+    int w = 0, h = 0;
+    if (png_read_rgba(L->path, &rgba, &w, &h) != 0 || !rgba) {
+        fprintf(stderr, "[parallax] cannot read %s\n", L->path);
+        L->path[0] = 0;
+        return;
+    }
+    L->rgba = rgba;
+    L->w = w;
+    L->h = h;
+}
+
+static void sample_layer(ParallaxLayer *L, int present_scale, double time_s,
                          int local_x, int local_y, uint8_t *px)
 {
     px[3] = 0;
+    ensure_layer(L);
     if (!L->rgba || L->w < 1 || L->h < 1) return;
     double gx = parallax_png_x(local_x, arm.cam_x, L->factor, L->autoscroll, time_s, present_scale, L->author_scale);
     double gy = parallax_png_x(local_y - L->y, arm.cam_y, L->factor_y, 0, 0, present_scale, L->author_scale);
@@ -432,7 +449,9 @@ static void sample_layer(const ParallaxLayer *L, int present_scale, double time_
 
 const uint8_t *parallax_composite(const uint8_t *rgb, int dw, int dh)
 {
-    const ParallaxSet *set = armed_set();
+    const ParallaxSet *cset = armed_set();
+    ParallaxSet *set = NULL;
+    for (int i = 0; cset && i < nsets; i++) if (&sets[i] == cset) { set = &sets[i]; break; }
     if (!set || set->n < 1 || !rgb || dw < 1 || dh < 1 || !arm.indexed) return rgb;
     int present = dw / arm.sw;
     if (present < 1 || dw % arm.sw || dh % arm.sh) present = 0;

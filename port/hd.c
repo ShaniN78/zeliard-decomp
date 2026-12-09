@@ -1,23 +1,41 @@
 /* hd.c — see hd.h. */
+#define _POSIX_C_SOURCE 200809L
 #include "hd.h"
 #include "interp.h"
 #include "png.h"
-#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dirent.h>
+#include <time.h>
+#endif
 
 #define HD_MAX_IMG  16384
 #define HD_HASH     32768          /* power of two; open-addressed index of imgs */
 #define HD_MAX_NOTE 8192
 #define HD_SCALE_MAX 6
 
+#define HD_MAX_ROOT 8
+
 typedef struct HdImg {
     int kind, a, b;
     int w, h, logical_w;
-    uint8_t *rgba;
+    uint8_t *rgba;          /* NULL until the PNG is decoded */
+    char *rel;              /* path under the root; NULL if pixels were adopted */
+    int root;               /* index into roots[], or -1 */
+    uint64_t mtime;
+    uint32_t fsize;
 } HdImg;
+
+typedef struct HdRoot {
+    char *dir;
+    int pending;            /* file-backed images not decoded yet */
+    uint64_t fp;
+} HdRoot;
 
 typedef struct HdNote {
     int kind, a, b;
@@ -39,17 +57,27 @@ static int nnote;
 static uint8_t *out_buf;
 static size_t out_cap;
 static uint8_t *claim;
+static HdRoot roots[HD_MAX_ROOT];
+static int nroots;
+static int load_decodes;    /* PNG inflates since the last hd_load */
+static int load_cache;      /* last hd_load took pixels from .cache.bin */
+
+int hd_decode_count(void) { return load_decodes; }
+int hd_cache_hit(void) { return load_cache; }
 
 int hd_active(void) { return nimg > 0; }
 int hd_scale(void) { return scale < 1 ? 1 : scale; }
 
 void hd_reset(void)
 {
-    for (int i = 0; i < nimg; i++) free(imgs[i].rgba);
+    for (int i = 0; i < nimg; i++) { free(imgs[i].rgba); free(imgs[i].rel); }
     nimg = 0;
     scale = 1;
     nnote = 0;
     memset(hidx, 0, sizeof hidx);
+    for (int i = 0; i < nroots; i++) free(roots[i].dir);
+    nroots = 0;
+    memset(roots, 0, sizeof roots);
 }
 
 static unsigned hd_hash(int kind, int a, int b)
@@ -102,7 +130,12 @@ void hd_add_rgba(int kind, int a, int b, const uint8_t *rgba, int w, int h, int 
         if (fresh) nimg--;
         return;
     }
-    if (!fresh) free(imgs[slot].rgba);
+    if (!fresh) {
+        if (!imgs[slot].rgba && imgs[slot].root >= 0 && roots[imgs[slot].root].pending > 0)
+            roots[imgs[slot].root].pending--;
+        free(imgs[slot].rgba);
+        free(imgs[slot].rel);
+    }
     memcpy(copy, rgba, (size_t)w * (size_t)h * 4);
     imgs[slot].kind = kind;
     imgs[slot].a = a;
@@ -111,6 +144,10 @@ void hd_add_rgba(int kind, int a, int b, const uint8_t *rgba, int w, int h, int 
     imgs[slot].h = h;
     imgs[slot].logical_w = logical_w;
     imgs[slot].rgba = copy;
+    imgs[slot].rel = NULL;
+    imgs[slot].root = -1;
+    imgs[slot].mtime = 0;
+    imgs[slot].fsize = 0;
     if (fresh) index_img(slot);
     int s = w / logical_w;
     if (s < 1) s = 1;
@@ -203,57 +240,395 @@ static int parse_key(const char *rel, int *kind, int *a, int *b, int *logical)
     return 0;
 }
 
-static void consider(const char *root, const char *rel)
-{
+/* One directory's listing, before pixels exist.  Sorted by rel so the cache
+ * fingerprint does not depend on readdir order. */
+typedef struct HdFile {
+    char *rel;
+    uint64_t mtime;
+    uint32_t fsize;
     int kind, a, b, logical;
-    if (!parse_key(rel, &kind, &a, &b, &logical)) return;
-    char path[1024];
-    snprintf(path, sizeof path, "%s/%s", root, rel);
-    uint8_t *rgba = NULL;
-    int w = 0, h = 0;
-    if (png_read_rgba(path, &rgba, &w, &h) != 0) {
-        fprintf(stderr, "[hd] cannot read %s\n", path);
-        return;
-    }
-    hd_add_rgba(kind, a, b, rgba, w, h, logical);
-    free(rgba);
+    int w, h;               /* from IHDR or the cache; 0 if not known yet */
+} HdFile;
+
+static double load_ms(void)
+{
+#ifdef _WIN32
+    return (double)GetTickCount64();
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;
+#endif
 }
 
-static void walk(const char *root, const char *rel)
+static uint64_t fnv_mix(uint64_t h, const void *p, size_t n)
+{
+    const uint8_t *b = (const uint8_t *)p;
+    for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ull; }
+    return h;
+}
+
+static int file_cmp(const void *A, const void *B)
+{
+    const HdFile *a = (const HdFile *)A, *b = (const HdFile *)B;
+    return strcmp(a->rel, b->rel);
+}
+
+static void note_scale(int w, int logical)
+{
+    int s = logical > 0 ? w / logical : 1;
+    if (s < 1) s = 1;
+    if (s > HD_SCALE_MAX) s = HD_SCALE_MAX;
+    if (s > scale) scale = s;
+}
+
+/* Install one indexed file.  rgba is adopted (not copied); NULL leaves it lazy. */
+static int index_file(int root, const HdFile *f, uint8_t *rgba)
+{
+    if (nimg >= HD_MAX_IMG && find_img(f->kind, f->a, f->b) < 0) {
+        static int warned;
+        if (!warned) {
+            fprintf(stderr, "[hd] replacement limit is %d; further cells are dropped\n", HD_MAX_IMG);
+            warned = 1;
+        }
+        free(rgba);
+        return 0;
+    }
+    int slot = find_img(f->kind, f->a, f->b);
+    int fresh = slot < 0;
+    if (fresh) slot = nimg++;
+    else {
+        if (!imgs[slot].rgba && imgs[slot].root >= 0 && roots[imgs[slot].root].pending > 0)
+            roots[imgs[slot].root].pending--;
+        free(imgs[slot].rgba);
+        free(imgs[slot].rel);
+    }
+    imgs[slot].kind = f->kind;
+    imgs[slot].a = f->a;
+    imgs[slot].b = f->b;
+    imgs[slot].w = f->w;
+    imgs[slot].h = f->h;
+    imgs[slot].logical_w = f->logical;
+    imgs[slot].rgba = rgba;
+    imgs[slot].rel = strdup(f->rel);
+    imgs[slot].root = root;
+    imgs[slot].mtime = f->mtime;
+    imgs[slot].fsize = f->fsize;
+    if (!imgs[slot].rel) {
+        free(imgs[slot].rgba);
+        imgs[slot].rgba = NULL;
+        if (fresh) nimg--;
+        return 0;
+    }
+    if (fresh) index_img(slot);
+    if (!rgba) roots[root].pending++;
+    note_scale(f->w, f->logical);
+    return 1;
+}
+
+static void put_u32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
+static void put_u64(uint8_t *p, uint64_t v) { put_u32(p, (uint32_t)v); put_u32(p + 4, (uint32_t)(v >> 32)); }
+static uint32_t get_u32(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
+static uint64_t get_u64(const uint8_t *p) { return (uint64_t)get_u32(p) | ((uint64_t)get_u32(p + 4) << 32); }
+
+static uint64_t fingerprint(const HdFile *files, int n)
+{
+    uint64_t h = 14695981039346656037ull;
+    uint32_t c = (uint32_t)n;
+    h = fnv_mix(h, &c, 4);
+    for (int i = 0; i < n; i++) {
+        h = fnv_mix(h, files[i].rel, strlen(files[i].rel));
+        h = fnv_mix(h, &files[i].fsize, 4);
+        h = fnv_mix(h, &files[i].mtime, 8);
+    }
+    return h;
+}
+
+static int cache_replace(const char *path, const char *tmp)
+{
+#ifdef _WIN32
+    return MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING) ? 0 : -1;
+#else
+    return rename(tmp, path);
+#endif
+}
+
+/* has_pixels: rewrite .cache.bin with RGBA.  Otherwise keys and IHDR sizes only,
+ * so the next start does not open every PNG again. */
+static void cache_write(int root, const HdFile *files, int n, int has_pixels)
+{
+    if (root < 0 || !roots[root].dir || n <= 0) return;
+    char path[1024], tmp[1024];
+    snprintf(path, sizeof path, "%s/.cache.bin", roots[root].dir);
+    snprintf(tmp, sizeof tmp, "%s/.cache.bin.tmp", roots[root].dir);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return;
+    uint8_t hdr[24];
+    memcpy(hdr, "ZELHDC1", 8);
+    put_u32(hdr + 8, 1);
+    put_u32(hdr + 12, (uint32_t)n);
+    put_u64(hdr + 16, roots[root].fp);
+    int ok = fwrite(hdr, 1, 24, f) == 24;
+    ok = ok && fputc(has_pixels ? 1 : 0, f) != EOF;
+    for (int i = 0; ok && i < n; i++) {
+        const HdFile *e = &files[i];
+        uint8_t rec[40];
+        put_u32(rec, (uint32_t)e->kind);
+        put_u32(rec + 4, (uint32_t)e->a);
+        put_u32(rec + 8, (uint32_t)e->b);
+        put_u32(rec + 12, (uint32_t)e->w);
+        put_u32(rec + 16, (uint32_t)e->h);
+        put_u32(rec + 20, (uint32_t)e->logical);
+        put_u32(rec + 24, e->fsize);
+        put_u64(rec + 28, e->mtime);
+        uint32_t rl = (uint32_t)strlen(e->rel);
+        put_u32(rec + 36, rl);
+        ok = fwrite(rec, 1, 40, f) == 40 && fwrite(e->rel, 1, rl, f) == rl;
+        if (ok && has_pixels) {
+            int slot = find_img(e->kind, e->a, e->b);
+            size_t nbytes = (size_t)e->w * (size_t)e->h * 4;
+            if (slot < 0 || !imgs[slot].rgba) ok = 0;
+            else ok = fwrite(imgs[slot].rgba, 1, nbytes, f) == nbytes;
+        }
+    }
+    if (fclose(f) != 0) ok = 0;
+    if (!ok || cache_replace(path, tmp) != 0) remove(tmp);
+}
+
+/* 1 = pixels returned in *out_rgba (n buffers, caller adopts them).
+ * 0 = header matched, dimensions filled in, pixels still to be decoded.
+ * -1 = miss.  Nothing is installed into the image table either way. */
+static int cache_read(int root, HdFile *files, int n, uint8_t ***out_rgba)
+{
+    if (out_rgba) *out_rgba = NULL;
+    char path[1024];
+    snprintf(path, sizeof path, "%s/.cache.bin", roots[root].dir);
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    uint8_t hdr[24];
+    if (fread(hdr, 1, 24, f) != 24 || memcmp(hdr, "ZELHDC1", 8) != 0 || get_u32(hdr + 8) != 1
+        || get_u32(hdr + 12) != (uint32_t)n || get_u64(hdr + 16) != roots[root].fp) {
+        fclose(f);
+        return -1;
+    }
+    int has_pixels = fgetc(f);
+    if (has_pixels != 0 && has_pixels != 1) { fclose(f); return -1; }
+    uint8_t **rgba = NULL;
+    if (has_pixels) {
+        rgba = (uint8_t **)calloc((size_t)n, sizeof *rgba);
+        if (!rgba) { fclose(f); return -1; }
+    }
+    for (int i = 0; i < n; i++) {
+        uint8_t rec[40];
+        if (fread(rec, 1, 40, f) != 40) goto bad;
+        uint32_t rl = get_u32(rec + 36);
+        if (rl == 0 || rl > 1024) goto bad;
+        char rel[1025];
+        if (fread(rel, 1, rl, f) != rl) goto bad;
+        rel[rl] = 0;
+        if (strcmp(rel, files[i].rel) != 0 || get_u32(rec + 24) != files[i].fsize
+            || get_u64(rec + 28) != files[i].mtime) goto bad;
+        files[i].w = (int)get_u32(rec + 12);
+        files[i].h = (int)get_u32(rec + 16);
+        if (files[i].w <= 0 || files[i].h <= 0 || files[i].w > 4096 || files[i].h > 4096) goto bad;
+        if (has_pixels) {
+            size_t nbytes = (size_t)files[i].w * (size_t)files[i].h * 4;
+            rgba[i] = (uint8_t *)malloc(nbytes ? nbytes : 1);
+            if (!rgba[i] || fread(rgba[i], 1, nbytes, f) != nbytes) goto bad;
+        }
+    }
+    fclose(f);
+    if (out_rgba) *out_rgba = rgba;
+    return has_pixels ? 1 : 0;
+bad:
+    if (rgba) { for (int i = 0; i < n; i++) free(rgba[i]); free(rgba); }
+    fclose(f);
+    return -1;
+}
+
+static void ensure(HdImg *im)
+{
+    if (im->rgba || !im->rel || im->root < 0 || !roots[im->root].dir) return;
+    char full[1024];
+    snprintf(full, sizeof full, "%s/%s", roots[im->root].dir, im->rel);
+    uint8_t *rgba = NULL;
+    int w = 0, h = 0;
+    if (png_read_rgba(full, &rgba, &w, &h) != 0) {
+        fprintf(stderr, "[hd] cannot read %s\n", full);
+        return;
+    }
+    im->rgba = rgba; /* the decoder's buffer, not a second copy */
+    im->w = w;
+    im->h = h;
+    load_decodes++;
+    if (roots[im->root].pending > 0) roots[im->root].pending--;
+    note_scale(w, im->logical_w);
+    if (roots[im->root].pending == 0) {
+        /* Every file in this folder has been decoded: rewrite the cache with pixels. */
+        int n = 0;
+        for (int i = 0; i < nimg; i++) if (imgs[i].root == im->root) n++;
+        HdFile *files = (HdFile *)calloc((size_t)n, sizeof *files);
+        if (!files) return;
+        int k = 0;
+        for (int i = 0; i < nimg; i++) if (imgs[i].root == im->root) {
+            files[k].rel = imgs[i].rel;
+            files[k].mtime = imgs[i].mtime;
+            files[k].fsize = imgs[i].fsize;
+            files[k].kind = imgs[i].kind;
+            files[k].a = imgs[i].a;
+            files[k].b = imgs[i].b;
+            files[k].logical = imgs[i].logical_w;
+            files[k].w = imgs[i].w;
+            files[k].h = imgs[i].h;
+            k++;
+        }
+        qsort(files, (size_t)n, sizeof *files, file_cmp);
+        cache_write(im->root, files, n, 1);
+        free(files);
+    }
+}
+
+static int push_file(HdFile **files, int *n, int *cap, const char *rel, uint64_t mtime, uint32_t fsize)
+{
+    int kind, a, b, logical;
+    if (!parse_key(rel, &kind, &a, &b, &logical)) return 0;
+    if (*n >= *cap) {
+        int nc = *cap ? *cap * 2 : 64;
+        HdFile *p = (HdFile *)realloc(*files, (size_t)nc * sizeof **files);
+        if (!p) return 0;
+        *files = p;
+        *cap = nc;
+    }
+    HdFile *e = &(*files)[*n];
+    memset(e, 0, sizeof *e);
+    e->rel = strdup(rel);
+    if (!e->rel) return 0;
+    e->mtime = mtime;
+    e->fsize = fsize;
+    e->kind = kind;
+    e->a = a;
+    e->b = b;
+    e->logical = logical;
+    (*n)++;
+    return 1;
+}
+
+#ifdef _WIN32
+static uint64_t filetime_u64(const FILETIME *ft)
+{
+    return ((uint64_t)ft->dwHighDateTime << 32) | ft->dwLowDateTime;
+}
+static void walk_win(const char *root, const char *rel, HdFile **files, int *n, int *cap)
+{
+    char spec[1024], dir[1024];
+    if (rel[0]) snprintf(dir, sizeof dir, "%s/%s", root, rel);
+    else snprintf(dir, sizeof dir, "%s", root);
+    snprintf(spec, sizeof spec, "%s/*", dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(spec, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (fd.cFileName[0] == '.') continue;
+        char child[1024];
+        if (rel[0]) snprintf(child, sizeof child, "%s/%s", rel, fd.cFileName);
+        else snprintf(child, sizeof child, "%s", fd.cFileName);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) walk_win(root, child, files, n, cap);
+        else {
+            uint64_t sz = ((uint64_t)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
+            if (sz > 0xffffffffu) continue;
+            push_file(files, n, cap, child, filetime_u64(&fd.ftLastWriteTime), (uint32_t)sz);
+        }
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+}
+#else
+static void walk_posix(const char *root, const char *rel, HdFile **files, int *n, int *cap)
 {
     char path[1024];
     if (rel[0]) snprintf(path, sizeof path, "%s/%s", root, rel);
     else snprintf(path, sizeof path, "%s", root);
     DIR *d = opendir(path);
     if (!d) return;
+    int dfd = dirfd(d);
     struct dirent *e;
     while ((e = readdir(d))) {
         if (e->d_name[0] == '.') continue;
+        struct stat st;
+        if (fstatat(dfd, e->d_name, &st, 0) != 0) continue;
         char child[1024];
         if (rel[0]) snprintf(child, sizeof child, "%s/%s", rel, e->d_name);
         else snprintf(child, sizeof child, "%s", e->d_name);
-        char full[1024];
-        snprintf(full, sizeof full, "%s/%s", root, child);
-        struct stat st;
-        if (stat(full, &st) != 0) continue;
-        if (S_ISDIR(st.st_mode)) walk(root, child);
-        else if (S_ISREG(st.st_mode)) consider(root, child);
+        if (S_ISDIR(st.st_mode)) walk_posix(root, child, files, n, cap);
+        else if (S_ISREG(st.st_mode)) {
+            uint64_t mt = (uint64_t)st.st_mtim.tv_sec * 1000000000ull + (uint64_t)st.st_mtim.tv_nsec;
+            if (st.st_size < 0 || (uint64_t)st.st_size > 0xffffffffu) continue;
+            push_file(files, n, cap, child, mt, (uint32_t)st.st_size);
+        }
     }
     closedir(d);
 }
+#endif
 
 int hd_load(const char *dir)
 {
+    load_decodes = 0;
+    load_cache = 0;
     if (!dir || !dir[0]) return 0;
     struct stat st;
     if (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode)) return 0;
+    if (nroots >= HD_MAX_ROOT) return 0;
+    double t0 = load_ms();
+    int root = nroots++;
+    roots[root].dir = strdup(dir);
+    roots[root].pending = 0;
+    roots[root].fp = 0;
+    if (!roots[root].dir) { nroots--; return 0; }
+
+    HdFile *files = NULL;
+    int n = 0, cap = 0;
+#ifdef _WIN32
+    walk_win(dir, "", &files, &n, &cap);
+#else
+    walk_posix(dir, "", &files, &n, &cap);
+#endif
+    if (n > 1) qsort(files, (size_t)n, sizeof *files, file_cmp);
+    roots[root].fp = fingerprint(files, n);
+
     int before = nimg;
-    walk(dir, "");
+    uint8_t **cached_px = NULL;
+    int cached = n > 0 ? cache_read(root, files, n, &cached_px) : -1;
+    int from_pixels = cached == 1;
+    if (from_pixels) load_cache = 1;
+    int peek_ok = cached >= 0 && n > 0;
+    if (cached < 0) {
+        peek_ok = n > 0;
+        for (int i = 0; i < n; i++) {
+            char full[1024];
+            snprintf(full, sizeof full, "%s/%s", dir, files[i].rel);
+            int w = 0, h = 0;
+            if (png_peek_size(full, &w, &h) != 0) { peek_ok = 0; continue; }
+            files[i].w = w;
+            files[i].h = h;
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        if (files[i].w <= 0 || files[i].h <= 0) continue;
+        index_file(root, &files[i], cached_px ? cached_px[i] : NULL);
+        if (cached_px) cached_px[i] = NULL; /* adopted */
+    }
+    free(cached_px);
+    if (cached < 0 && peek_ok) cache_write(root, files, n, 0);
     int added = nimg - before;
-    if (added > 0)
-        fprintf(stderr, "[hd] %d replacement%s from %s (scale %dx)\n",
-                added, added == 1 ? "" : "s", dir, scale);
-    return added;
+    for (int i = 0; i < n; i++) free(files[i].rel);
+    free(files);
+    if (added > 0 || from_pixels) {
+        int ms = (int)(load_ms() - t0);
+        if (ms < 0) ms = 0;
+        fprintf(stderr, "[hd] %d replacement%s from %s (scale %dx) in %d ms%s\n",
+                added > 0 ? added : n, added == 1 ? "" : "s", dir, scale, ms,
+                from_pixels ? " (cache)" : "");
+    }
+    return added > 0 ? added : (from_pixels ? n : 0);
 }
 
 void hd_begin(void) { nnote = 0; }
@@ -354,7 +729,8 @@ const uint8_t *hd_composite(const uint8_t *rgb, int w, int h, int *ow, int *oh)
     }
     for (int ni = nnote - 1; ni >= 0; ni--) {
         const HdNote *n = &notes[ni];
-        const HdImg *im = n->img >= 0 ? &imgs[n->img] : NULL;
+        if (n->img >= 0) ensure(&imgs[n->img]);
+        const HdImg *im = (n->img >= 0 && imgs[n->img].rgba) ? &imgs[n->img] : NULL;
         /* Replacement art moves with the fractional offset.  A note with no
          * image stays on the snapped cell so its claim still covers the pixels
          * the blitter actually drew; hd_subpix_nudge slides those afterwards. */

@@ -321,6 +321,14 @@ A folder that is missing is ignored. With no PNGs the renderer is untouched.
 `make verify` runs from `port/` and does not set `--hd`, so it stays on the
 original cells.
 
+Startup only lists the folder and reads each PNG's width, so the scale is
+known without decoding the pack. A cell's pixels are read the first time that
+cell is drawn. The log line is `[hd] N replacements from … (scale Nx) in M ms`.
+Once every file has been drawn, the port writes `hd/.cache.bin` (raw pixels
+and the file sizes and modification times). The next launch reads that one
+file. Changing or adding a PNG drops the cache. `.cache.bin` stays in the
+`hd/` folder and is not part of the source tree.
+
 Export the original cells (locally) so an artist or an upscaler has a starting
 point and the right names:
 

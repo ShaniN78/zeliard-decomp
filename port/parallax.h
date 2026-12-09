@@ -71,6 +71,7 @@ typedef struct ParallaxLayer {
     int alpha;                  /* 0..255 */
     int blend;                  /* PARALLAX_BLEND_* */
     int author_scale;           /* PNG pixels per source pixel; default 4 */
+    char path[512];             /* set at scan; pixels are read on first composite */
     uint8_t *rgba;
     int w, h;
 } ParallaxLayer;
@@ -114,7 +115,8 @@ double parallax_camera(int prev_scene, int curr_scene, double prev_cam, double c
 
 /* Load every parallax/<town|cave>/<id>/layers.ini under `root` (the HD folder).
  * A missing folder is not an error.  Specific ids replace a previous load of
- * the same id.  Returns how many layer files were read. */
+ * the same id.  Layer PNGs are indexed (width and height from the header) and
+ * decoded the first time they are drawn.  Returns how many sets were added. */
 int  parallax_scan(const char *root);
 void parallax_reset(void);
 /* 1 = draw when a set exists (the default).  0 = never draw, original art stays. */
