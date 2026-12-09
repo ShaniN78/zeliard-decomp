@@ -2001,12 +2001,17 @@ static void pump_events(App *a, Game *g)
                 break;
             }
             if (a->mv_open && mv_key(a, &e.key)) break;
-            if (a->char_page && !e.key.repeat && !shop_text_entry
+            /* Town and cavern both poll here, so Tab opens the page in either. */
+            if (a->char_page && !shop_text_entry
                 && input_event_match(&a->in, ACT_CHARACTER, &e.key)) {
+                int menu_up = 0;
 #ifdef ZEL_MENU
-                if (!menu_ui_open(&a->menu))
+                menu_up = menu_ui_open(&a->menu);
 #endif
-                { char_toggle(a); break; }
+                /* A held key repeats. Open on the first event even if it is
+                 * flagged as a repeat (some hosts mark the first Tab that way)
+                 * and ignore the repeats once the page is up. */
+                if (!menu_up && (!a->char_open || !e.key.repeat)) { char_toggle(a); break; }
             }
             if (input_event_match(&a->in, ACT_MAP, &e.key)) { if (!e.key.repeat) mv_toggle(a, g); break; }
 #ifdef ZEL_MENU
@@ -2688,21 +2693,25 @@ static const uint8_t *finish_rgb(const App *a, const uint8_t *rgb, int *w, int *
         const uint8_t *p = hd_subpix_nudge(rgb, *w, *h, *w / base_w);
         if (p) rgb = p;
     }
-    /* EXP chip and the character page sit on the finished picture, including
-     * HD art, on that picture's integer pixel grid.  Off, the buffer is the
-     * one the caller already had. */
-    if ((a->hud_exp || a->char_open) && *w > 0 && *h > 0) {
-        int scale = (base_w > 0 && *w >= base_w && *w % base_w == 0) ? *w / base_w : 1;
-        RpgView v;
-        v.hud = a->hud_exp;
-        v.page = a->char_open;
-        v.scale = scale;
-        v.g = &a->sh.g;
-        v.side = a->rpg.track ? &a->rpg : NULL;
-        const uint8_t *painted = rpg_paint(rgb, *w, *h, &v);
-        if (painted) rgb = painted;
-    }
     return rgb;
+}
+
+/* The character page and the EXP chip. Drawn after parallax, which paints
+ * the playfield from the picture it is given and would otherwise cover the
+ * page. `base_w` is the width before HD / the upscaler, so the type stays on
+ * that picture's integer grid. Off, the pointer is unchanged. */
+static const uint8_t *rpg_on_picture(const App *a, const uint8_t *rgb, int w, int h, int base_w)
+{
+    if ((!a->hud_exp && !a->char_open) || !rgb || w < 1 || h < 1) return rgb;
+    int scale = (base_w > 0 && w >= base_w && w % base_w == 0) ? w / base_w : 1;
+    RpgView v;
+    v.hud = a->hud_exp;
+    v.page = a->char_open;
+    v.scale = scale;
+    v.g = &a->sh.g;
+    v.side = a->rpg.track ? &a->rpg : NULL;
+    const uint8_t *p = rpg_paint(rgb, w, h, &v);
+    return p ? p : rgb;
 }
 
 #ifdef HAVE_SDL
@@ -2710,11 +2719,13 @@ static const uint8_t *finish_rgb(const App *a, const uint8_t *rgb, int *w, int *
  * (only on entering or leaving a wide cavern frame). */
 static void tex_upload(App *a, const uint8_t *rgb, int w, int h)
 {
+    int base_w = w;
     rgb = finish_rgb(a, rgb, &w, &h);
     {
         const uint8_t *px = parallax_composite(rgb, w, h);
         if (px) rgb = px;
     }
+    rgb = rpg_on_picture(a, rgb, w, h, base_w);
     if (!a->tex || a->tex_w != w || a->tex_h != h) {
         if (a->tex) SDL_DestroyTexture(a->tex);
         a->tex = SDL_CreateTexture(a->ren, SDL_PIXELFORMAT_RGB24, SDL_TEXTUREACCESS_STREAMING, w, h);
@@ -2961,7 +2972,9 @@ static int fb_write_png(App *a, const char *path)
 {
     int vw, vh;
     const uint8_t *rgb = video_out(a, &vw, &vh);
+    int base_w = vw;
     rgb = finish_rgb(a, rgb, &vw, &vh);
+    rgb = rpg_on_picture(a, rgb, vw, vh, base_w);
     if (png_write_rgb(path, rgb, vw, vh)) { fprintf(stderr, "cannot write %s\n", path); return -1; }
     return 0;
 }
@@ -4854,6 +4867,15 @@ int main(int argc, char **argv)
         if (cfg.legend_hide >= 0) a.legend_hide = cfg.legend_hide;            /* #149 */
         if (cfg.hud_exp >= 0) a.hud_exp = cfg.hud_exp;
         if (cfg.character_page >= 0) a.char_page = cfg.character_page;
+#ifdef HAVE_SDL
+        {
+            char rpg_key[64];
+            input_describe(&a.in, ACT_CHARACTER, 0, rpg_key, sizeof rpg_key);
+            fprintf(stderr, "[rpg] hud_exp=%s character_page=%s key=%s\n",
+                    a.hud_exp ? "on" : "off", a.char_page ? "on" : "off",
+                    rpg_key[0] ? rpg_key : "(none)");
+        }
+#endif
         if (a.char_page) {
             rpg_side_init(&a.rpg, cfgpath);
             rpg_side_load(&a.rpg);

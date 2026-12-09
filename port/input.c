@@ -317,7 +317,14 @@ int input_event_match(const Input *in, int act, const SDL_KeyboardEvent *k)
          * Ctrl+\ is quick-load */
         if (!b->mod[i] && (b->sc[i] == SDL_SCANCODE_BACKSLASH || b->sc[i] == SDL_SCANCODE_BACKSPACE)
             && (k->keysym.mod & (KMOD_CTRL | KMOD_ALT | KMOD_GUI))) continue;
-        if (k->keysym.scancode == b->sc[i] && mods_held(k->keysym.mod, b->mod[i]))
+        if (!mods_held(k->keysym.mod, b->mod[i])) continue;
+        if (k->keysym.scancode == b->sc[i]) return 1;
+        /* Windows (and a pushed event that only filled the keycode) can
+         * deliver Tab with scancode 0 and sym SDLK_TAB. Match that to the
+         * bound key instead of dropping it. A real scancode that is some
+         * other key does not match on the letter alone. */
+        if (k->keysym.scancode == SDL_SCANCODE_UNKNOWN && k->keysym.sym != SDLK_UNKNOWN
+            && k->keysym.sym == SDL_GetKeyFromScancode(b->sc[i]))
             return 1;
     }
     return 0;

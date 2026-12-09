@@ -359,8 +359,12 @@ static void draw_hud(uint8_t *px, int w, int h, int scale, const Game *g)
              rpg_shown_level(g), g ? g->exp : 0, need, ready ? " ready" : "");
     int tw = text_width(line);
     int bw = w / scale, bh = h / scale;
-    int x = 4, y = 2;
-    if (x + tw + 6 > bw) x = 2;
+    /* zoom=1 crops the stone border (present.h: x 48, y 14, 224x182 of a
+     * 320x200 picture). A chip at y=2 never reaches the window. Sit it in
+     * the playfield, which that crop keeps. */
+    int x = 50, y = 16;
+    if (bw >= 96 && x + tw + 6 > bw - 48) x = bw - 48 - (tw + 6);
+    if (x < 48) x = 2;
     if (y + 9 > bh) y = 0;
     fill_rect(px, w, h, x * scale, y * scale, (tw + 6) * scale, 9 * scale, 8, 12, 22, 210);
     stroke_rect(px, w, h, x * scale, y * scale, (tw + 6) * scale, 9 * scale, scale, 186, 154, 78);
