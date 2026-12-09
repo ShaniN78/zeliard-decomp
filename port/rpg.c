@@ -6,6 +6,7 @@
 #include "enemy.h"
 #include "shop.h"
 #include "status.h"
+#include "extra.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,9 +50,11 @@ unsigned rpg_attack(const Game *g)
 
 int rpg_touch_divisor(const Game *g)
 {
-    /* 75E2: dmg = (dmg/2) >> ((shield+1)/2), i.e. /4, /4, /8, /8, /16, /16. */
+    /* 75E2: dmg = (dmg/2) >> ((shield+1)/2), i.e. /4, /4, /8, /8, /16, /16.
+     * Shield 7 (Mirror) is the next step, /32, the same shift the fight uses. */
     if (!g || !g->shield) return 1;
-    int sh = g->shield > 6 ? 6 : g->shield;
+    int sh = g->shield;
+    if (sh > 6 && !extra_shield_name(sh, 0)) sh = 6;
     return 2 << ((sh + 1) / 2);
 }
 
@@ -310,9 +313,36 @@ static void join_name(char *out, size_t n, const char *a, const char *b)
 static void sword_base_text(const Game *g, char *out, size_t n)
 {
     static const int base[6] = {1, 2, 4, 8, 32, 127};
-    int sw = g->sword ? g->sword : 1;
-    if (sw > 6) sw = 6;
-    snprintf(out, n, "%d + Lv/2, x%d", base[sw - 1], (int)g->attack_bonus + 1);
+    int b;
+    if (g->sword > 6 && extra_sword_base(g->sword) > 0) b = extra_sword_base(g->sword);
+    else {
+        int sw = g->sword ? g->sword : 1;
+        if (sw > 6) sw = 6;
+        b = base[sw - 1];
+    }
+    snprintf(out, n, "%d + Lv/2, x%d", b, (int)g->attack_bonus + 1);
+}
+
+void rpg_gear_text(const Game *g, char *sword, char *shield, char *magic, int n)
+{
+    if (!sword || !shield || !magic || n <= 0) return;
+    size_t nb = (size_t)n;
+    sword[0] = shield[0] = magic[0] = 0;
+    if (!g) return;
+    if (g->sword >= 1 && g->sword <= 6)
+        join_name(sword, nb, SWORD_NAME[g->sword - 1][0], SWORD_NAME[g->sword - 1][1]);
+    else if (g->sword > 6 && extra_sword_name(g->sword, 0))
+        join_name(sword, nb, extra_sword_name(g->sword, 0), extra_sword_name(g->sword, 1));
+    if (g->shield >= 1 && g->shield <= 6)
+        join_name(shield, nb, SHIELD_NAME[g->shield - 1][0], SHIELD_NAME[g->shield - 1][1]);
+    else if (g->shield > 6 && extra_shield_name(g->shield, 0))
+        join_name(shield, nb, extra_shield_name(g->shield, 0), extra_shield_name(g->shield, 1));
+    if (g->magic_sel >= 1 && g->magic_sel <= 7)
+        snprintf(magic, nb, "%s  %u/%u", MAGIC_NAME[g->magic_sel - 1],
+                 g->magic_count[g->magic_sel - 1], g->magic_max[g->magic_sel - 1]);
+    else if (g->magic_sel > 7 && extra_spell_name(g->magic_sel))
+        snprintf(magic, nb, "%s  %d/%d", extra_spell_name(g->magic_sel),
+                 extra_charges_of(g->magic_sel), extra_max_of(g->magic_sel));
 }
 
 static unsigned shield_max(const Game *g)
@@ -389,10 +419,9 @@ static void draw_page(uint8_t *px, int w, int h, int scale, const Game *g, const
     col_line(&L, buf, value_r, value_g, value_b);
     L.y += 4;
 
-    int sw = g->sword ? g->sword : 1;
-    if (sw > 6) sw = 6;
-    if (g->sword) join_name(name, sizeof name, SWORD_NAME[sw - 1][0], SWORD_NAME[sw - 1][1]);
-    else snprintf(name, sizeof name, "none");
+    char shield_name[40], magic_line[40];
+    rpg_gear_text(g, name, shield_name, magic_line, (int)sizeof name);
+    if (!name[0]) snprintf(name, sizeof name, "none");
     snprintf(buf, sizeof buf, "Sword  %s", name);
     col_line(&L, buf, value_r, value_g, value_b);
     snprintf(buf, sizeof buf, "Attack  %u", rpg_attack(g));
@@ -400,10 +429,8 @@ static void draw_page(uint8_t *px, int w, int h, int scale, const Game *g, const
     sword_base_text(g, name, sizeof name);
     col_line(&L, name, label_r, label_g, label_b);
 
-    if (g->shield && g->shield <= 6)
-        join_name(name, sizeof name, SHIELD_NAME[g->shield - 1][0], SHIELD_NAME[g->shield - 1][1]);
-    else snprintf(name, sizeof name, "none");
-    snprintf(buf, sizeof buf, "Shield  %s", name);
+    if (!shield_name[0]) snprintf(shield_name, sizeof shield_name, "none");
+    snprintf(buf, sizeof buf, "Shield  %s", shield_name);
     col_line(&L, buf, value_r, value_g, value_b);
     if (g->shield) {
         unsigned mx = shield_max(g);
@@ -414,10 +441,8 @@ static void draw_page(uint8_t *px, int w, int h, int scale, const Game *g, const
     } else snprintf(buf, sizeof buf, "Touch taken  full");
     col_line(&L, buf, label_r, label_g, label_b);
 
-    if (g->magic_sel >= 1 && g->magic_sel <= 7) {
-        int m = g->magic_sel - 1;
-        snprintf(buf, sizeof buf, "Magic  %s  %u/%u", MAGIC_NAME[m], g->magic_count[m], g->magic_max[m]);
-    } else snprintf(buf, sizeof buf, "Magic  none");
+    if (magic_line[0]) snprintf(buf, sizeof buf, "Magic  %s", magic_line);
+    else snprintf(buf, sizeof buf, "Magic  none");
     col_line(&L, buf, value_r, value_g, value_b);
     if (g->shoes >= 1 && g->shoes <= 5)
         join_name(name, sizeof name, ITEM_NAME[g->shoes][0], ITEM_NAME[g->shoes][1]);

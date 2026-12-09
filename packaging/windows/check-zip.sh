@@ -21,6 +21,7 @@ want=(
   "${dir}README.txt"
   "${dir}SDL2-LICENSE.txt"
   "${dir}SDL2.dll"
+  "${dir}extra.ini"
   "${dir}zeliard.exe"
   "${dir}zeliard.ini"
 )

@@ -42,6 +42,7 @@ typedef struct Config {
     int  frame_rate_hz;                 /* when frame_rate_mode is a number, 15..360 */
     int  interpolate;                   /* 1 = lerp between logic steps; 0 = draw the settled step; -1 = unset (on, unless frame_rate=original) */
     int  parallax;                      /* 1 = draw hd/parallax layers when a set exists; 0 = keep the original backdrop; -1 = unset (on) */
+    int  extra_content;                 /* 1 = extra spells and weapons; 0 = the original set; -1 = unset (on in a window) */
     int  parallax_sky;                  /* 1 = navy town-tile sky is a hole for the layers; 0 = keep that colour; -1 = unset (on) */
     int  jump_height;                   /* unshod rise cap in rows, 0..64; -1 = the original 2 (4 with Feruza shoes) */
     int  fall_speed;                    /* rows of fall per frame, 1..8; -1 = the original 1 */

@@ -6,6 +6,7 @@
 #include "smooth.h"
 #include "hd.h"
 #include "interp.h"
+#include "extra.h"
 #include <string.h>
 
 /* Defined below, once the playfield rectangle (v_x, V_PW, V_PH) exists. */
@@ -286,6 +287,10 @@ static int sword_origin_at(const Game *g, const HeroGfx *h, int f, int hsr, int 
     if (!sg->loaded || !g->sword) return 0;                              /* [92] = 0: no blade */
     int sw = g->sword > 6 ? 6 : g->sword;
     int sec = SWORD_SECTION[sw - 1];                                     /* kernel mode 4 */
+    if (g->sword > 6) {
+        int alt = extra_sword_section(g->sword);                         /* -1 keeps the sword-6 clamp */
+        if (alt >= 0) sec = alt;
+    }
     int kind = g->attack_type <= 2 ? g->attack_type : 0;                 /* [FF45] */
     int grp = kind + ((g->hero_flags & FACE_LEFT) ? 3 : 0);              /* 3E6C: test [C2],1 */
     if (f >= SWORD_FRAMES[kind]) f = SWORD_FRAMES[kind] - 1;
@@ -317,6 +322,10 @@ static void draw_sword_at(uint8_t *fb, const Game *g, const HeroGfx *h, int f, i
     const SwordGfx *sg = &h->sword;
     int sw = g->sword > 6 ? 6 : g->sword;
     int sec = SWORD_SECTION[sw - 1];                                     /* kernel mode 4 */
+    if (g->sword > 6) {
+        int alt = extra_sword_section(g->sword);
+        if (alt >= 0) { sec = alt; sw = sec <= 0 ? 3 : sec == 1 ? 4 : 6; }
+    }
     int kind = g->attack_type <= 2 ? g->attack_type : 0;                 /* [FF45] */
     int grp = kind + ((g->hero_flags & FACE_LEFT) ? 3 : 0);              /* 3E6C: test [C2],1 */
     if (f >= SWORD_FRAMES[kind]) f = SWORD_FRAMES[kind] - 1;
@@ -339,6 +348,7 @@ static void draw_sword_at(uint8_t *fb, const Game *g, const HeroGfx *h, int f, i
                 }
             }
         }
+    if (g->sword > 6) extra_note_icon(EXTRA_HD_SWORD, g->sword, x0, y0, 32, 32);
 }
 
 /* 3E34 draws frame [FF46] - 1 at each [3006]; the screen the 717F boundary leaves is 7147's, [FF46] + 1 - 1
@@ -525,31 +535,46 @@ static void draw_shots_mid(uint8_t *fb, const Game *g)
     }
 }
 
-/* 0x896E  the hero's spell sprites: 2x2 tile-bank cells at the record's cell. */
+/* 0x896E  the hero's spell sprites: 2x2 tile-bank cells at the record's cell.
+ * `hd_id` >= 0 asks the extra-content layer for a replacement projectile PNG. */
+static void draw_magic_one(uint8_t *fb, const Game *g, const Magic *m, const uint8_t cells[4],
+                           int slot, int hd_id)
+{
+    static const int OFS[4][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 1}};      /* 8C79 */
+    uint8_t rcol;
+    if (ai_map_col_to_ring(g, m->col, &rcol)) return;
+    int sc = (int)rcol - RC0 + v_lo, sr = (int)((m->row - g->scroll_row) & 0x3F);
+    if (sr > 40) sr -= 64;
+    int noted = 0;
+    for (int k = 0; k < 4; k++) {
+        int cx = sc + OFS[k][0], cy = sr + OFS[k][1];
+        if (s_sm ? (cx < -1 || cx > V_COLS || cy < -1 - v_rt || cy >= SCREEN_ROWS + v_rb)
+                 : (cx < 0 || cx >= V_COLS || cy < -v_rt || cy >= SCREEN_ROWS + v_rb)) continue;
+        uint8_t cell = cells[k];
+        if (!cell || !g->tiles->present[cell]) continue;
+        int px = v_x + cx * 8 + (s_sm ? s_sm->mx[slot] : 0);
+        int py = VY(cy) + (s_sm ? s_sm->my[slot] : 0);
+        blit8t(fb, &g->tiles->cell[cell], px, py);
+        note_tile(g, cell, px, py, &g->tiles->cell[cell], 1, IPEN_MAG, slot);
+        if (!noted && hd_id >= 0) { extra_note_icon(EXTRA_HD_PROJ, hd_id, px, py, 16, 16); noted = 1; }
+    }
+}
+
 static void draw_magic(uint8_t *fb, const Game *g)
 {
-    if (!g->magic_active) return;
-    static const int OFS[4][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 1}};      /* 8C79 */
-    for (int i = 0; i < 4; i++) {
-        const Magic *m = &g->magic[i];
-        uint8_t cells[4];
-        if (!magic_sprite_cells(g, m, cells)) continue;
-        uint8_t rcol;
-        if (ai_map_col_to_ring(g, m->col, &rcol)) continue;
-        int sc = (int)rcol - RC0 + v_lo, sr = (int)((m->row - g->scroll_row) & 0x3F);
-        if (sr > 40) sr -= 64;
-        for (int k = 0; k < 4; k++) {
-            int cx = sc + OFS[k][0], cy = sr + OFS[k][1];
-            if (s_sm ? (cx < -1 || cx > V_COLS || cy < -1 - v_rt || cy >= SCREEN_ROWS + v_rb)
-                     : (cx < 0 || cx >= V_COLS || cy < -v_rt || cy >= SCREEN_ROWS + v_rb)) continue;
-            uint8_t cell = cells[k];
-            if (!cell || !g->tiles->present[cell]) continue;
-            int px = v_x + cx * 8 + (s_sm ? s_sm->mx[i] : 0);
-            int py = VY(cy) + (s_sm ? s_sm->my[i] : 0);
-            blit8t(fb, &g->tiles->cell[cell], px, py);
-            note_tile(g, cell, px, py, &g->tiles->cell[cell], 1, IPEN_MAG, i);
+    if (g->magic_active) {
+        for (int i = 0; i < 4; i++) {
+            const Magic *m = &g->magic[i];
+            uint8_t cells[4];
+            if (!magic_sprite_cells(g, m, cells)) continue;
+            draw_magic_one(fb, g, m, cells, i, g->magic_sel > 7 ? g->magic_sel : -1);
         }
     }
+    Magic fx;
+    int sp = 2;
+    uint8_t cells[4];
+    if (extra_fx_copy(&fx, &sp) && extra_cells(sp, fx.dir, fx.anim, cells))
+        draw_magic_one(fb, g, &fx, cells, 3, 0);           /* extra/proj/0.png, the sword spark */
 }
 
 /* video slot [0x2000] vid_window — text.c owns the implementation; this

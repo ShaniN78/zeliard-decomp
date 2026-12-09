@@ -48,6 +48,9 @@ const char *rpg_next_sage(const struct Game *g);    /* first sage whose cap is a
 int         rpg_sage_ready(const struct Game *g);   /* exp >= that threshold and a sage can raise */
 unsigned    rpg_attack(const struct Game *g);       /* sword slash, fight.bin 9851 */
 int         rpg_touch_divisor(const struct Game *g);/* 1 unshielded, else the 75E2 divisor */
+/* Names the character page prints.  Original gear uses the select.bin tables;
+ * ids past those use port/extra.ini.  Empty strings when nothing is equipped. */
+void        rpg_gear_text(const struct Game *g, char *sword, char *shield, char *magic, int n);
 
 /* Draw on a copy.  Returns `rgb` itself when there is nothing to add. */
 const uint8_t *rpg_paint(const uint8_t *rgb, int w, int h, const RpgView *v);

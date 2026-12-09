@@ -18,7 +18,7 @@ CORE = sar.o gfx.o map.o physics.o render.o png.o enemy.o ai.o combat.o shots.o 
        config.o autoatk.o statekeys.o restore.o speed.o mapview.o smooth.o menu.o menufont.o legend.o prompt.o \
        gd.o cutscene.o tear.o \
        video.o video_mcga.o video_cga.o video_ega.o video_hgc.o video_tandy.o video_gd.o \
-       upscale.o hd.o interp.o parallax.o midimusic.o musout.o stb_vorbis.o rpg.o
+       upscale.o hd.o interp.o parallax.o midimusic.o musout.o stb_vorbis.o rpg.o extra.o
 # PNG replacement art inflates with miniz.  The sync objects already link it;
 # every other binary that pulls CORE needs the same .o exactly once.
 CORE += miniz.o
@@ -69,7 +69,7 @@ ifeq ($(SAN),1)
   LIBS   += -fsanitize=address,undefined
 endif
 
-all: zeliard test_physics test_combat test_town test_boss test_shop test_status test_playthrough test_audio test_cutscene test_video test_config test_sync test_mapview test_smooth test_legend test_prompt test_present test_touch test_interp test_parallax test_rpg
+all: zeliard test_physics test_combat test_town test_boss test_shop test_status test_playthrough test_audio test_cutscene test_video test_config test_sync test_mapview test_smooth test_legend test_prompt test_present test_touch test_interp test_parallax test_rpg test_extra
 
 # present.o is the SDL display-filter stage (#53).  It is *not* in CORE: the
 # engine test binaries must stay SDL-free, so only zeliard and test_present
@@ -160,6 +160,13 @@ test_parallax: test_parallax.o $(CORE)
 test_rpg: test_rpg.o $(CORE)
 	$(CC) -o $@ $^ $(LIBS)
 
+# extra spells and weapons.  Its summary line is not "N checks", so the
+# assertion totals quoted in the docs stay on the original eighteen binaries.
+test_extra: test_extra.o $(CORE)
+	$(CC) -o $@ $^ $(LIBS)
+
+extra.o: extra.c extra.h extra_builtin.inc
+
 # Modern UI's pad / touch answers to the keyboard prompts (#152): pure C, no game files
 test_prompt: test_prompt.o $(CORE)
 	$(CC) -o $@ $^ $(LIBS)
@@ -217,7 +224,7 @@ COUNTS = $(CURDIR)/.test_counts.txt
 
 test: SHELL := /bin/bash
 test: .SHELLFLAGS := -o pipefail -c
-test: test_physics test_combat test_town test_boss test_shop test_status test_playthrough test_audio test_cutscene test_video test_config test_sync test_mapview test_smooth test_legend test_prompt test_interp test_parallax test_rpg
+test: test_physics test_combat test_town test_boss test_shop test_status test_playthrough test_audio test_cutscene test_video test_config test_sync test_mapview test_smooth test_legend test_prompt test_interp test_parallax test_rpg test_extra
 	@rm -f $(COUNTS)
 	./test_physics 2>&1 | tee -a $(COUNTS)
 	./test_combat 2>&1 | tee -a $(COUNTS)
@@ -238,6 +245,7 @@ test: test_physics test_combat test_town test_boss test_shop test_status test_pl
 	./test_interp 2>&1 | tee -a $(COUNTS)
 	./test_parallax 2>&1 | tee -a $(COUNTS)
 	./test_rpg 2>&1 | tee -a $(COUNTS)
+	./test_extra
 	tools/check_counts.sh $(COUNTS)
 
 # random-input soak test (tools/monkey.py): `make monkey N=50 FRAMES=600 SEED=1`
@@ -1113,7 +1121,7 @@ fuzz-smoke: fuzz fuzz-corpus
 	./fuzz/fuzz_grp -max_total_time=$(FUZZ_TIME) -close_fd_mask=3 $(FUZZ_CORPUS)/grp
 
 clean:
-	rm -f *.o zeliard test_physics test_combat test_town test_boss test_shop test_status test_playthrough test_audio test_cutscene test_video test_config test_sync test_mapview test_smooth test_legend test_prompt test_present test_touch test_interp test_parallax test_rpg
+	rm -f *.o zeliard test_physics test_combat test_town test_boss test_shop test_status test_playthrough test_audio test_cutscene test_video test_config test_sync test_mapview test_smooth test_legend test_prompt test_present test_touch test_interp test_parallax test_rpg test_extra
 	rm -rf fuzz/obj fuzz/fuzz_sar fuzz/fuzz_map fuzz/fuzz_grp fuzz/fuzz_seed
 
 .PHONY: all test verify monkey soak playthrough clean fuzz fuzz-corpus fuzz-smoke

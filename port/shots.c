@@ -8,6 +8,7 @@
 #include "enemy.h"
 #include "audio.h"
 #include "render.h"
+#include "extra.h"
 #include <string.h>
 
 /* ====================================================================== */
@@ -264,6 +265,12 @@ static void spell_screen_wide(Game *g)
 /* 0x87B0  the magic button: a 6-frame cast, the charge spent on frame 4. */
 void magic_input(Game *g)
 {
+    /* Spell ids past Guerra are the port's extra catalogue.  Off, or an id the
+     * catalogue does not know, this returns without reading magic_count[]. */
+    if (g->magic_sel > 7) {
+        if (extra_enabled()) extra_magic_input(g);
+        return;
+    }
     if (!g->magic_sel) return;
     if (g->casting) {
         g->cast_timer = (uint8_t)(g->cast_timer + 2);                   /* 87F1 */
@@ -290,6 +297,8 @@ void magic_input(Game *g)
 /* 0x8AAD  the per-frame spell effect (table 8AC6 by magic_sel). */
 void magic_update(Game *g)
 {
+    extra_tick(g);          /* ward, sword spark, extra flights; no-op when extra content is off */
+    if (g->magic_sel > 7) return;
     if (!g->magic_active) return;
     Magic *m = &g->magic[0];
     switch (g->magic_sel) {
@@ -364,7 +373,8 @@ static const uint8_t MAGIC_CELLS[2][7][12] = {
 /* out[0..3] = TL, TR, BL, BR (offset table 8C79: (0,0)(1,0)(0,1)(1,1)) */
 int magic_sprite_cells(const Game *g, const Magic *m, uint8_t out[4])
 {
-    if (!m->live || !g->magic_sel || g->magic_sel > 7) return 0;
+    if (!m->live || !g->magic_sel) return 0;
+    if (g->magic_sel > 7) return extra_enabled() ? extra_sprite_cells(g, m, out) : 0;
     const uint8_t *l = MAGIC_CELLS[(m->dir & 0xFF) != 0][g->magic_sel - 1] + 4 * (m->anim % 3);
     for (int i = 0; i < 4; i++) out[i] = l[i];
     return 1;

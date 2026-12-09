@@ -48,7 +48,8 @@ enum {
     HD_SCREEN,
     HD_MOUTH,
     HD_ENCNT,
-    HD_TOWN_STRIP
+    HD_TOWN_STRIP,
+    HD_EXTRA          /* port/extra.c: a = EXTRA_HD_*, b = the spell or weapon id */
 };
 
 int  hd_active(void);
