@@ -213,6 +213,82 @@ static void t_save(void)
     rmdir(base);
 }
 
+/* An exit save must not rewrite the player's ini.  Comments, blank lines,
+ * unknown keys and jump settings stay; only a value the game changed moves. */
+static void t_preserve(void)
+{
+    printf("preserve ini    ");
+    const char *src =
+        "# jump section\r\n"
+        "\r\n"
+        "jump_height = 6\r\n"
+        "fall_speed=3\r\n"
+        "  jump_shoes = off\r\n"
+        "jump_couple = both\r\n"
+        "\r\n"
+        "; a note\r\n"
+        "custom_key = hello world\r\n"
+        "fullscreen=0\r\n";
+    Config loaded; config_init(&loaded);
+    ck(config_parse(&loaded, src) == 5, "five live keys, comments and the unknown key ignored");
+    ck(loaded.jump_height == 6 && loaded.fall_speed == 3 && loaded.jump_shoes == 0 && loaded.jump_couple == 3,
+       "jump settings are read with the player's values");
+    static Game g;
+    memset(&g, 0, sizeof g);
+    game_set_tuning(&g, loaded.jump_height, loaded.fall_speed < 0 ? 1 : loaded.fall_speed,
+                    loaded.jump_shoes != 0, loaded.jump_couple < 0 ? 0 : loaded.jump_couple);
+    ck(g.tune_rows == 6 && g.tune_fall == 3 && g.tune_no_shoes == 1 && g.tune_couple == 3,
+       "startup applies those jump settings");
+
+    char tmpl[] = "/tmp/zel_keep_XXXXXX";
+    char *base = mkdtemp(tmpl);
+    ck(base != NULL, "mkdtemp");
+    if (!base) return;
+    Config c = loaded;
+    snprintf(c.path, sizeof c.path, "%s/zeliard.ini", base);
+    FILE *f = fopen(c.path, "wb");
+    ck(f != NULL && fwrite(src, 1, strlen(src), f) == strlen(src), "seed the ini");
+    if (f) fclose(f);
+    c.fullscreen = 1;                 /* the game toggled one key */
+    c.music = 0;                      /* and set one the file did not have */
+    ck(config_save(&c) == 0, "save");
+    f = fopen(c.path, "rb");
+    ck(f != NULL, "reread");
+    char got[2048];
+    size_t n = f ? fread(got, 1, sizeof got - 1, f) : 0;
+    if (f) fclose(f);
+    got[n] = 0;
+    const char *expect =
+        "# jump section\r\n"
+        "\r\n"
+        "jump_height = 6\r\n"
+        "fall_speed=3\r\n"
+        "  jump_shoes = off\r\n"
+        "jump_couple = both\r\n"
+        "\r\n"
+        "; a note\r\n"
+        "custom_key = hello world\r\n"
+        "fullscreen=1\r\n"
+        "music=0\r\n";
+    ck(n == strlen(expect) && memcmp(got, expect, n) == 0, "byte-for-byte except the changed key and the new one");
+    Config back; config_load(&back, c.path);
+    ck(back.jump_height == 6 && back.fall_speed == 3 && back.jump_shoes == 0 && back.jump_couple == 3
+          && back.fullscreen == 1 && back.music == 0,
+       "the saved file still loads the jump settings");
+    remove(c.path);
+    rmdir(base);
+
+    f = fopen("../packaging/windows/zeliard.ini", "rb");
+    ck(f != NULL, "the Windows zip template is present");
+    char tmpl_txt[8192];
+    size_t tn = f ? fread(tmpl_txt, 1, sizeof tmpl_txt - 1, f) : 0;
+    if (f) fclose(f);
+    tmpl_txt[tn] = 0;
+    ck(strstr(tmpl_txt, "jump_height") && strstr(tmpl_txt, "fall_speed")
+          && strstr(tmpl_txt, "jump_shoes") && strstr(tmpl_txt, "jump_couple"),
+       "the Windows template still has the jump section");
+}
+
 /* ----------------------------------------------------------- the path choice */
 static void t_paths(void)
 {
@@ -1053,6 +1129,7 @@ int main(void)
     t_music_engine(); printf("ok\n");
     t_roundtrip(); printf("ok\n");
     t_save();      printf("ok\n");
+    t_preserve();  printf("ok\n");
     t_paths();     printf("ok\n");
     t_binds();     printf("ok\n");
     t_autoatk();   printf("ok\n");
