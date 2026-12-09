@@ -2606,6 +2606,9 @@ static const uint8_t *video_out(App *a, int *w, int *h)
 static const uint8_t *finish_rgb(const App *a, const uint8_t *rgb, int *w, int *h)
 {
     int base_w = *w;
+    /* The indexed frame is what the blits actually wrote.  HD notes compare
+     * against it so a later overlay is not covered by a stale tile. */
+    hd_bind_indexed(a->fb, FB_W, FB_H);
     if (hd_active()) {
         int ow = *w, oh = *h;
         const uint8_t *p = hd_composite(rgb, *w, *h, &ow, &oh);
@@ -3863,9 +3866,13 @@ static void cavern_draw(App *a, Game *g, const SmoothOfs *so)
         const uint8_t *bg = video_out(a, &vw, &vh);
         memcpy(sb.bg, bg, (size_t)vw * vh * 3);
     }
-    if (g->status) memcpy(a->fb, status_framebuffer(g->status), FB_W * FB_H);
-    else if (g->tear) memcpy(a->fb, tear_framebuffer(g->tear), FB_W * FB_H);
-    else {
+    if (g->status) {
+        hd_begin(); /* the status picture is not the cavern's blit list */
+        memcpy(a->fb, status_framebuffer(g->status), FB_W * FB_H);
+    } else if (g->tear) {
+        hd_begin();
+        memcpy(a->fb, tear_framebuffer(g->tear), FB_W * FB_H);
+    } else {
         render_set_smooth(so);
         render_frame(a->fb, g, &a->sh.hero);
         render_set_smooth(NULL);
@@ -3903,9 +3910,16 @@ static void town_draw(App *a, Town *t, const SmoothOfs *so)
         const uint8_t *bg = video_out(a, &vw, &vh);
         memcpy(sb.bg, bg, (size_t)vw * vh * 3);
     }
-    if (t->status) memcpy(a->fb, status_framebuffer(t->status), FB_W * FB_H);
-    else if (t->shop) memcpy(a->fb, shop_framebuffer(t->shop), FB_W * FB_H);
-    else {
+    if (t->status) {
+        /* select.bin replaces the street.  town_render is not called, so the
+         * previous frame's HD tiles would still be composited on top. */
+        hd_begin();
+        memcpy(a->fb, status_framebuffer(t->status), FB_W * FB_H);
+    } else if (t->shop) {
+        /* Shops, inns and the church all draw through the shop framebuffer. */
+        hd_begin();
+        memcpy(a->fb, shop_framebuffer(t->shop), FB_W * FB_H);
+    } else {
         town_set_smooth(so);
         town_render(a->fb, t);
         town_set_smooth(NULL);

@@ -45,6 +45,8 @@ typedef struct HdNote {
     int use_mask;
     double fx, fy;          /* fractional source pixels the blitter could not place */
     int sprite;             /* 1 = slide at output scale; 0 = a tile, snapped to the cell */
+    int verify;             /* src[] is the indexed colour this blit wrote */
+    uint8_t src[64];
 } HdNote;
 
 static HdImg imgs[HD_MAX_IMG];
@@ -57,6 +59,11 @@ static int nnote;
 static uint8_t *out_buf;
 static size_t out_cap;
 static uint8_t *claim;
+static uint16_t *cover;
+static size_t cover_cap;
+static const uint8_t *bound_ix;
+static int bound_ix_w, bound_ix_h;
+static int clip_x0, clip_y0, clip_x1, clip_y1;
 static HdRoot roots[HD_MAX_ROOT];
 static int nroots;
 static int load_decodes;    /* PNG inflates since the last hd_load */
@@ -74,6 +81,9 @@ void hd_reset(void)
     nimg = 0;
     scale = 1;
     nnote = 0;
+    bound_ix = NULL;
+    bound_ix_w = bound_ix_h = 0;
+    clip_x0 = clip_y0 = clip_x1 = clip_y1 = 0;
     memset(hidx, 0, sizeof hidx);
     for (int i = 0; i < nroots; i++) free(roots[i].dir);
     nroots = 0;
@@ -631,7 +641,49 @@ int hd_load(const char *dir)
     return added > 0 ? added : (from_pixels ? n : 0);
 }
 
-void hd_begin(void) { nnote = 0; }
+void hd_begin(void)
+{
+    nnote = 0;
+    clip_x0 = clip_y0 = clip_x1 = clip_y1 = 0;
+}
+
+void hd_set_clip(int x0, int y0, int x1, int y1)
+{
+    clip_x0 = x0;
+    clip_y0 = y0;
+    clip_x1 = x1;
+    clip_y1 = y1;
+}
+
+void hd_bind_indexed(const uint8_t *fb, int w, int h)
+{
+    bound_ix = fb;
+    bound_ix_w = w;
+    bound_ix_h = h;
+}
+
+/* Tiles, sprites and strips live in the playfield.  The stone frame
+ * (HD_SCREEN) and a claim-only box (kind 0) do not. */
+static int playfield_kind(int kind)
+{
+    switch (kind) {
+    case HD_TILE: case HD_DCHR: case HD_HERO: case HD_ENEMY:
+    case HD_TOWN_TILE: case HD_TOWN_NPC: case HD_TOWN_HERO: case HD_TOWN_STRIP:
+    case HD_MOUTH: case HD_ENCNT:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* xx/yy are output pixels.  scale is output pixels per source pixel. */
+static int output_inside(int xx, int yy, int scale)
+{
+    if (clip_x1 <= clip_x0 || clip_y1 <= clip_y0 || scale < 1) return 1;
+    int x0 = clip_x0 * scale, y0 = clip_y0 * scale;
+    int x1 = clip_x1 * scale, y1 = clip_y1 * scale;
+    return xx >= x0 && yy >= y0 && xx < x1 && yy < y1;
+}
 
 void hd_note(int kind, int a, int b, int x, int y, int w, int h, const uint8_t *mask)
 {
@@ -671,6 +723,62 @@ void hd_note_frac(int kind, int a, int b, int x, int y, int w, int h, const uint
     n->fx = fx;
     n->fy = fy;
     n->sprite = sprite != 0;
+    n->verify = 0;
+}
+
+void hd_note_drawn(int kind, int a, int b, int x, int y, const uint8_t *mask, const uint8_t *src,
+                   double fx, double fy, int sprite)
+{
+    int before = nnote;
+    hd_note_frac(kind, a, b, x, y, 8, 8, mask, fx, fy, sprite);
+    if (nnote == before || !src) return;
+    notes[nnote - 1].verify = 1;
+    memcpy(notes[nnote - 1].src, src, 64);
+}
+
+/* Front-most verified note at this source pixel.  1 when the indexed frame
+ * no longer holds the colour that blit wrote, so nothing from the HD list
+ * (including a tile under a sprite the dialog has since covered) may paint. */
+static uint16_t *build_cover(int w, int h)
+{
+    if (!bound_ix || bound_ix_w != w || bound_ix_h != h || w < 1 || h < 1) return NULL;
+    int any = 0;
+    for (int i = 0; i < nnote; i++) if (notes[i].verify) { any = 1; break; }
+    if (!any) return NULL;
+    size_t n = (size_t)w * (size_t)h;
+    if (cover_cap < n) {
+        uint16_t *p = (uint16_t *)realloc(cover, n * sizeof *cover);
+        if (!p) return NULL;
+        cover = p;
+        cover_cap = n;
+    }
+    memset(cover, 0, n * sizeof *cover);
+    for (int ni = 0; ni < nnote; ni++) {
+        const HdNote *note = &notes[ni];
+        if (!note->verify) continue;
+        for (int sy = 0; sy < note->h && sy < 8; sy++) {
+            int fy = note->y + sy;
+            if (fy < 0 || fy >= h) continue;
+            for (int sx = 0; sx < note->w && sx < 8; sx++) {
+                int fx = note->x + sx;
+                if (fx < 0 || fx >= w) continue;
+                if (note->use_mask && !note->mask[sy * 8 + sx]) continue;
+                cover[(size_t)fy * (size_t)w + fx] = (uint16_t)(ni + 1);
+            }
+        }
+    }
+    return cover;
+}
+
+static int drawn_over(const uint16_t *cov, int w, int fx, int fy)
+{
+    if (!cov || !bound_ix) return 0;
+    unsigned top = cov[(size_t)fy * (size_t)w + fx];
+    if (!top) return 0;
+    const HdNote *t = &notes[top - 1];
+    int tsx = fx - t->x, tsy = fy - t->y;
+    if (tsx < 0 || tsy < 0 || tsx >= 8 || tsy >= 8) return 0;
+    return bound_ix[(size_t)fy * (size_t)bound_ix_w + fx] != t->src[tsy * 8 + tsx];
 }
 
 /* Map one output pixel onto the PNG.  ox/oy are in the cell's scaled grid
@@ -717,6 +825,7 @@ const uint8_t *hd_composite(const uint8_t *rgb, int w, int h, int *ow, int *oh)
     if (!cbuf) return NULL;
     claim = cbuf;
     memset(claim, 0, (size_t)dw * (size_t)dh);
+    const uint16_t *cov = build_cover(w, h);
     for (int y = 0; y < dh; y++) {
         const uint8_t *src = rgb + ((size_t)(y / s) * w) * 3;
         uint8_t *dst = out_buf + (size_t)y * dw * 3;
@@ -743,12 +852,19 @@ const uint8_t *hd_composite(const uint8_t *rgb, int w, int h, int *ow, int *oh)
                 int fx = n->x + sx;
                 if (fx < 0 || fx >= w) continue;
                 if (n->use_mask && !n->mask[sy * 8 + sx]) continue;
+                /* A shop, dialog or dissolve drew over this cell.  The PNG
+                 * only replaces pixels this frame still shows as that blit. */
+                if (drawn_over(cov, w, fx, fy)) continue;
                 for (int dy = 0; dy < s; dy++) {
                     int yy = fy * s + dy + oys;
                     if (yy < 0 || yy >= dh) continue;
                     for (int dx = 0; dx < s; dx++) {
                         int xx = fx * s + dx + oxs;
                         if (xx < 0 || xx >= dw) continue;
+                        /* The fractional shift can land a cell that was drawn
+                         * inside the window onto the stone frame.  Clip after
+                         * the shift, not before. */
+                        if (playfield_kind(n->kind) && !output_inside(xx, yy, s)) continue;
                         size_t i = (size_t)yy * dw + xx;
                         if (claim[i]) continue;
                         uint8_t pix[4] = { 0, 0, 0, 0 };
@@ -834,12 +950,15 @@ const uint8_t *hd_subpix_nudge(const uint8_t *rgb, int w, int h, int scale)
                             if (pass == 0) {
                                 if (xs < 0 || ys < 0 || xs >= w || ys >= h) continue;
                                 if (xd < 0 || yd < 0 || xd >= w || yd >= h) continue;
+                                /* the extra slide must not carry a sprite onto the stone frame */
+                                if (!output_inside(xd, yd, scale)) continue;
                                 size_t di = (size_t)yd * w + xd;
                                 memcpy(nudge_buf + di * 3, src + ((size_t)ys * w + xs) * 3, 3);
                                 wrote[di] = 1;
                             } else {
                                 /* the trailing sliver: pixels the sprite left that nothing else covered */
                                 if (xs < 0 || ys < 0 || xs >= w || ys >= h) continue;
+                                if (!output_inside(xs, ys, scale)) continue;
                                 size_t si = (size_t)ys * w + xs;
                                 if (wrote[si]) continue;
                                 int xb = xs - dx, yb = ys - dy;

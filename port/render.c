@@ -820,6 +820,7 @@ static void render_frame_impl(uint8_t *fb, const Game *g, const HeroGfx *h)
 {
     v_e = ring_extra(g);
     hd_begin();
+    hd_set_clip(v_x, PF_Y, v_x + V_PW, PF_Y + V_PH);
     hd_note(HD_SCREEN, 0, 0, 0, 0, v_w, v_h, NULL);
     /* mole.bin's furniture is painted once at boot and never redrawn (gfx.h);
      * the original's VGA keeps it, so a draw on it (select.bin's stray magic

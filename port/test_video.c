@@ -27,6 +27,7 @@
 #include "render.h"
 #include "gfx.h"
 #include "town.h"
+#include "interp.h"
 
 static int checks, failures;
 static void ck(int ok, const char *fmt, ...)
@@ -1042,6 +1043,167 @@ static void t_hd_lazy(void)
     hd_reset();
 }
 
+/* A 4x town: solid orange buildings.  The playfield in the output is
+ * x 192..1088, y 56..632 (source 48..272, 14..158). */
+static int orange_at(const uint8_t *rgb, int w, int h, int x, int y)
+{
+    return rgb && x >= 0 && y >= 0 && x < w && y < h && rgb_eq(rgb, w, x, y, 255, 96, 0);
+}
+static int orange_outside(const uint8_t *rgb, int w, int h, int x0, int y0, int x1, int y1)
+{
+    if (!rgb || w < 1 || h < 1) return -1;
+    int n = 0;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            if (x >= x0 && x < x1 && y >= y0 && y < y1) continue;
+            if (rgb_eq(rgb, w, x, y, 255, 96, 0)) n++;
+        }
+    return n;
+}
+static int orange_count(const uint8_t *rgb, int w, int h)
+{
+    if (!rgb || w < 1 || h < 1) return -1;
+    int n = 0;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+            if (rgb_eq(rgb, w, x, y, 255, 96, 0)) n++;
+    return n;
+}
+
+static void t_hd_playfield(void)
+{
+    printf("hd playfield    ");
+    hd_reset();
+    enum { ART = 32 };
+    uint8_t *art = (uint8_t *)malloc((size_t)ART * ART * 4);
+    ck(art != NULL, "orange tile buffer");
+    if (!art) { hd_reset(); return; }
+    for (int i = 0; i < ART * ART; i++) {
+        art[i * 4] = 255; art[i * 4 + 1] = 96; art[i * 4 + 2] = 0; art[i * 4 + 3] = 255;
+    }
+    hd_add_rgba(HD_TOWN_TILE, 0, 1, art, ART, ART, 8);
+    free(art);
+
+    static TownMap map;
+    static TownTiles tiles;
+    static Town town;
+    memset(&map, 0, sizeof map);
+    memset(&tiles, 0, sizeof tiles);
+    memset(&town, 0, sizeof town);
+    map.width = 40;
+    map.tileset = 0;
+    for (int c = 0; c < map.width; c++)
+        for (int r = 0; r < TOWN_ROWS; r++) map.grid[c][r] = 1;
+    for (int r = 0; r < 8; r++)
+        for (int k = 0; k < 8; k++) tiles.cell[1].px[r][k] = 0x22;
+    tiles.present[1] = 1;
+    town.map = &map;
+    town.tiles = &tiles;
+    town.hero_scr_col = -1;
+    memset(town.scr_copy, 0xFF, sizeof town.scr_copy);
+
+    uint8_t *pic = (uint8_t *)malloc((size_t)FB_W * FB_H * 3);
+    ck(pic != NULL, "rgb buffer");
+    if (!pic) { hd_reset(); return; }
+    const int x0 = PF_X * 4, y0 = PF_Y * 4;
+    const int x1 = (PF_X + PF_W) * 4, y1 = (PF_Y + PF_H) * 4;
+    /* Town row 0 sits at source y 78. */
+    const int ty = 78 * 4;
+
+    SmoothOfs sm;
+    InterpFrac fr;
+    int ow = 0, oh = 0;
+
+    memset(&sm, 0, sizeof sm);
+    town_set_smooth(NULL);
+    interp_bind(NULL);
+    town_render(fb, &town);
+    hd_bind_indexed(fb, FB_W, FB_H);
+    for (size_t i = 0; i < (size_t)FB_W * FB_H; i++) {
+        pic[i * 3] = 1; pic[i * 3 + 1] = 2; pic[i * 3 + 2] = 3;
+    }
+    const uint8_t *out = hd_composite(pic, FB_W, FB_H, &ow, &oh);
+    ck(out && ow == FB_W * 4 && oh == FB_H * 4, "4x frame is %dx%d", ow, oh);
+    ck(orange_at(out, ow, oh, PF_X * 4, ty), "an aligned town tile is the orange replacement");
+    ck(orange_outside(out, ow, oh, x0, y0, x1, y1) == 0,
+       "an aligned frame keeps the orange inside the playfield (%d outside)",
+       orange_outside(out, ow, oh, x0, y0, x1, y1));
+
+    /* wx = -4 pulls column 0 to x 44 (four pixels in the left frame) and
+     * column 28 to x 268 (four pixels in the right frame). */
+    memset(&sm, 0, sizeof sm);
+    sm.active = 1;
+    sm.wx = -4;
+    town_set_smooth(&sm);
+    town_render(fb, &town);
+    town_set_smooth(NULL);
+    hd_bind_indexed(fb, FB_W, FB_H);
+    out = hd_composite(pic, FB_W, FB_H, &ow, &oh);
+    ck(orange_outside(out, ow, oh, x0, y0, x1, y1) == 0,
+       "a mid-scroll edge column does not paint the stone frame (%d outside)",
+       orange_outside(out, ow, oh, x0, y0, x1, y1));
+    ck(orange_at(out, ow, oh, PF_X * 4, ty), "the part of the left cell still in the window stays");
+    ck(orange_at(out, ow, oh, 268 * 4, ty), "the part of the right cell still in the window stays");
+
+    memset(&fr, 0, sizeof fr);
+    fr.wx = -0.5;
+    interp_bind(&fr);
+    town_render(fb, &town);
+    hd_bind_indexed(fb, FB_W, FB_H);
+    out = hd_composite(pic, FB_W, FB_H, &ow, &oh);
+    interp_bind(NULL);
+    ck(orange_outside(out, ow, oh, x0, y0, x1, y1) == 0,
+       "a -0.5 source shift at 4x does not cross the left frame (%d outside)",
+       orange_outside(out, ow, oh, x0, y0, x1, y1));
+    ck(orange_at(out, ow, oh, PF_X * 4, ty), "the same shift still draws the cell inside the window");
+
+    memset(&fr, 0, sizeof fr);
+    fr.wx = 0.5;
+    interp_bind(&fr);
+    town_render(fb, &town);
+    hd_bind_indexed(fb, FB_W, FB_H);
+    out = hd_composite(pic, FB_W, FB_H, &ow, &oh);
+    interp_bind(NULL);
+    ck(orange_outside(out, ow, oh, x0, y0, x1, y1) == 0,
+       "a +0.5 source shift at 4x does not cross the right frame (%d outside)",
+       orange_outside(out, ow, oh, x0, y0, x1, y1));
+    ck(orange_at(out, ow, oh, 271 * 4 + 2, ty), "the shifted right edge that is still inside stays");
+
+    /* Shop entry: the street was noted, then the playfield was replaced and
+     * town_render was not called again.  The stale notes must not paint. */
+    interp_bind(NULL);
+    town_set_smooth(NULL);
+    town_render(fb, &town);
+    for (int y = PF_Y; y < PF_Y + PF_H; y++)
+        for (int x = PF_X; x < PF_X + PF_W; x++) fb[y * FB_W + x] = 3;
+    hd_bind_indexed(fb, FB_W, FB_H);
+    for (size_t i = 0; i < (size_t)FB_W * FB_H; i++) {
+        pic[i * 3] = 0; pic[i * 3 + 1] = 0; pic[i * 3 + 2] = 180;
+    }
+    out = hd_composite(pic, FB_W, FB_H, &ow, &oh);
+    ck(orange_count(out, ow, oh) == 0, "a shop frame has no street HD tiles (%d orange)",
+       orange_count(out, ow, oh));
+    ck(out && rgb_eq(out, ow, PF_X * 4, ty, 0, 0, 180), "the shop picture shows through where the building was");
+
+    /* A dialog covers part of the street.  Buildings beside the box stay. */
+    for (size_t i = 0; i < (size_t)FB_W * FB_H; i++) {
+        pic[i * 3] = 1; pic[i * 3 + 1] = 2; pic[i * 3 + 2] = 3;
+    }
+    town_render(fb, &town);
+    for (int y = 78; y < 86; y++)
+        for (int x = 96; x < 128; x++) fb[y * FB_W + x] = 9;
+    hd_bind_indexed(fb, FB_W, FB_H);
+    out = hd_composite(pic, FB_W, FB_H, &ow, &oh);
+    ck(!orange_at(out, ow, oh, 96 * 4, ty), "HD does not cover a box drawn over a town tile");
+    ck(orange_at(out, ow, oh, PF_X * 4, ty), "a tile the box did not cover is still replaced");
+
+    interp_bind(NULL);
+    town_set_smooth(NULL);
+    hd_bind_indexed(NULL, 0, 0);
+    free(pic);
+    hd_reset();
+}
+
 int main(int argc, char **argv)
 {
     const char *dir = argc > 1 ? argv[1] : "../zeliard";
@@ -1059,6 +1221,7 @@ int main(int argc, char **argv)
     t_upscale(); printf("ok\n");
     t_hd(); printf("ok\n");
     t_hd_lazy(); printf("ok\n");
+    t_hd_playfield(); printf("ok\n");
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }
