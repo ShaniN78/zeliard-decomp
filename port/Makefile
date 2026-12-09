@@ -1073,6 +1073,17 @@ fuzz/obj/miniz.o: third_party/miniz/miniz.c third_party/miniz/miniz.h
 	@mkdir -p fuzz/obj
 	$(FUZZ_CC) $(FUZZ_CFLAGS) $(FUZZ_SAN) -fsanitize=fuzzer-no-link -w -DMINIZ_NO_STDIO -c -o $@ $<
 
+# stb_vorbis.c is under third_party/, same as miniz.  musout.c pulls in
+# TinySoundFont's null-pointer offsetof, which UBSan rejects, so that one
+# object keeps ASan and drops UBSan.
+fuzz/obj/stb_vorbis.o: third_party/stb/stb_vorbis.c
+	@mkdir -p fuzz/obj
+	$(FUZZ_CC) $(FUZZ_CFLAGS) $(FUZZ_SAN) -fsanitize=fuzzer-no-link -w -c -o $@ $<
+
+fuzz/obj/musout.o: musout.c musout.h third_party/tinysoundfont/tsf.h
+	@mkdir -p fuzz/obj
+	$(FUZZ_CC) $(FUZZ_CFLAGS) -fsanitize=address,fuzzer-no-link -fno-sanitize=undefined -fno-sanitize-recover=all -w -c -o $@ $<
+
 fuzz/fuzz_%: fuzz/fuzz_%.c $(FUZZ_OBJ)
 	$(FUZZ_CC) $(FUZZ_CFLAGS) $(FUZZ_SAN) -fsanitize=fuzzer -o $@ $^ -lm
 
