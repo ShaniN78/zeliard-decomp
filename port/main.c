@@ -39,6 +39,7 @@
 #include "speed.h"
 #include "prompt.h"
 #include "config.h"
+#include "rpg.h"
 #include "sync.h"
 #include "synclife.h"
 #include "syncdlg.h"
@@ -253,6 +254,13 @@ typedef struct {
     int fc_fresh, lk_armed;
     uint64_t fc_miss_pc;
     int fix_feather;                    /* #150 (opt-in, gameplay): the Kioku Feather goes to the furthest sage met, see game_feather_map */
+    int hud_exp;                        /* ini hud_exp: the EXP chip (off) */
+    int char_page;                      /* ini character_page: Tab opens the page (off) */
+    int char_open;                      /* the page is up */
+    int char_held;                      /* this open is what paused the game */
+    int char_dirty;                     /* the held picture needs the page drawn on */
+    int draw_kind;                      /* 1 cavern, 2 town: which picture to redraw */
+    RpgSide rpg;
     int fast_talk;                      /* #148 (opt-in, pacing only): shop text at once, shop waits and dissolves faster, see fast_phase */
     /* #126 the wide (16:10) cavern view, opt-in, presentation only: `wide` is the setting (W), wfb the
      * 384x200 (up to 592x280 at the zoom-out levels) screen it is composed in (render_frame_view + the HUD
@@ -1514,7 +1522,36 @@ static void resume_now(App *a)
 #ifdef ZEL_MENU
     menu_ui_hide(&a->menu);
 #endif
+    if (a->char_open) {
+        a->char_open = 0;
+        a->char_dirty = 1;
+        if (a->rpg.track) rpg_side_save(&a->rpg);
+    }
+    a->char_held = 0;
     a->paused = 0;
+    title_apply(a);
+}
+
+/* Close the character page.  If it was what paused the game, play resumes. */
+static void char_close(App *a)
+{
+    if (!a->char_open) return;
+    int held = a->char_held;
+    a->char_open = 0;
+    a->char_dirty = 1;
+    a->char_held = 0;
+    if (a->rpg.track) rpg_side_save(&a->rpg);
+    if (held) a->paused = 0;
+    title_apply(a);
+}
+
+static void char_toggle(App *a)
+{
+    if (!a->char_page) return;
+    if (a->char_open) { char_close(a); return; }
+    a->char_open = 1;
+    a->char_dirty = 1;
+    if (!a->paused) { a->paused = 1; a->char_held = 1; }
     title_apply(a);
 }
 
@@ -1758,7 +1795,7 @@ static int mh_info(void *ctx, int id, int i, char *label, size_t ln, char *value
         { "Walk left / right", -2 }, { "Jump, climb, door", ACT_UP }, { "Jump (Modern controls)", ACT_JUMP }, { "Crouch, climb down", ACT_DOWN },
         { "Sword", ACT_SWORD }, { "Magic", ACT_MAGIC }, { "Status screen", ACT_MENU }, { "Menu (pause)", ACT_PAUSE },
         { "Combo attack (hold)", ACT_COMBO }, { "Auto-fire (hold)", ACT_AUTOFIRE }, { "Fast-forward (hold)", ACT_TURBO },
-        { "Map", ACT_MAP }, { "Legend", ACT_LEGEND }, { "Display filter", ACT_FILTER }, { "Zoom", ACT_ZOOM }, { "Widescreen", ACT_WIDE },
+        { "Map", ACT_MAP }, { "Legend", ACT_LEGEND }, { "Character", ACT_CHARACTER }, { "Display filter", ACT_FILTER }, { "Zoom", ACT_ZOOM }, { "Widescreen", ACT_WIDE },
         { "Smooth scrolling", ACT_SMOOTH }, { "Fullscreen", ACT_FULLSCREEN }, { "Music on / off", ACT_MUSIC },
         { "Sound effects", ACT_SFX }, { "Quick save", ACT_QUICKSAVE }, { "Quick load", ACT_QUICKLOAD },
         { "Save slot 1-9", -3 }, { "Load slot 1-9", -4 }, { "Restore game", ACT_RESTORE }, { "Speed", ACT_SPEED },
@@ -1936,6 +1973,13 @@ static void pump_events(App *a, Game *g)
                 }
                 if (shop_text_entry && b == SDL_CONTROLLER_BUTTON_LEFTSHOULDER) { sage_new_name(a); break; }   /* #152: LB = NEW */
             }
+            if (a->char_page && !shop_text_entry && !a->rest.state && !a->spd.state && !a->sync_dlg && !a->mv_open
+                && input_pad_event_match(&a->in, ACT_CHARACTER, e.cbutton.button)) {
+#ifdef ZEL_MENU
+                if (!menu_ui_open(&a->menu))
+#endif
+                { char_toggle(a); break; }
+            }
             if (a->mv_open && input_pad_event_match(&a->in, ACT_PAUSE, e.cbutton.button)) mv_close(a);
 #ifdef ZEL_MENU
             else if (input_pad_event_match(&a->in, ACT_PAUSE, e.cbutton.button)) a->esc_edge = 1;   /* Start: the menu (#139) */
@@ -1956,6 +2000,13 @@ static void pump_events(App *a, Game *g)
                 break;
             }
             if (a->mv_open && mv_key(a, &e.key)) break;
+            if (a->char_page && !e.key.repeat && !shop_text_entry
+                && input_event_match(&a->in, ACT_CHARACTER, &e.key)) {
+#ifdef ZEL_MENU
+                if (!menu_ui_open(&a->menu))
+#endif
+                { char_toggle(a); break; }
+            }
             if (input_event_match(&a->in, ACT_MAP, &e.key)) { if (!e.key.repeat) mv_toggle(a, g); break; }
 #ifdef ZEL_MENU
             if (!shop_text_entry && input_event_match(&a->in, ACT_LEGEND, &e.key)) { if (!e.key.repeat) legend_toggle(a); break; }   /* #149 */
@@ -1970,7 +2021,10 @@ static void pump_events(App *a, Game *g)
              * differs by screen, so record the press and let the caller say:
              * the engines pause, a cutscene skips. */
             if (input_event_match(&a->in, ACT_PAUSE, &e.key)) a->esc_edge = 1;
-            else if (e.key.keysym.sym == SDLK_q) { if (a->paused) a->quit = 1; }
+            else if (e.key.keysym.sym == SDLK_q) {
+                if (a->char_open) char_close(a);
+                else if (a->paused) a->quit = 1;
+            }
             else if (input_event_match(&a->in, ACT_FULLSCREEN, &e.key)) toggle_fullscreen(a);
             /* the filter key cycles the display filter: integer -> sharp-bilinear -> smooth -> scanlines -> soft-scanlines -> crt -> crt-curved */
             else if (input_event_match(&a->in, ACT_FILTER, &e.key)) filter_set(a, a->filter + 1);
@@ -2377,6 +2431,7 @@ static void frame_wait_to(App *a, Game *g, Uint64 *next, Uint64 *stop)
         if (a->bg_flush) { a->bg_flush = 0; break; }   /* let this frame end: the background save runs in frame_done */
 #endif
         if (a->mv_open) a->esc_edge = 0;                 /* Esc closed the viewer; it is not a pause */
+        if (a->char_open && a->esc_edge) { a->esc_edge = 0; char_close(a); }
 #ifdef ZEL_MENU
         if (a->esc_edge) { a->esc_edge = 0; menu_toggle(a); }     /* #139: Esc / Back / Start open the in-game menu */
 #else
@@ -2393,6 +2448,13 @@ static void frame_wait_to(App *a, Game *g, Uint64 *next, Uint64 *stop)
             continue;
         }
         if (a->paused) {
+            if (a->char_dirty) {
+                a->char_dirty = 0;
+                a->split_now = 0;
+                if (a->draw_kind == 2) town_draw(a, &a->sh.town, NULL);
+                else if (g) cavern_draw(a, g, NULL);
+                a->split_pend = 0;
+            }
             if (a->wide_dirty && a->scene == 1) cavern_draw(a, g, NULL);       /* W while paused: show the other view */
             if (a->sm_live) { a->sm_live = 0; if (a->scene == 1) cavern_draw(a, g, NULL); else if (a->scene == 2) town_draw(a, &a->sh.town, NULL); }   /* hold the settled picture, not a mid-slide one */
             /* keep redrawing the held picture, so Z / F3 and their OSD message show while paused */
@@ -2624,6 +2686,20 @@ static const uint8_t *finish_rgb(const App *a, const uint8_t *rgb, int *w, int *
     if (base_w > 0 && *w > base_w && *w % base_w == 0) {
         const uint8_t *p = hd_subpix_nudge(rgb, *w, *h, *w / base_w);
         if (p) rgb = p;
+    }
+    /* EXP chip and the character page sit on the finished picture, including
+     * HD art, on that picture's integer pixel grid.  Off, the buffer is the
+     * one the caller already had. */
+    if ((a->hud_exp || a->char_open) && *w > 0 && *h > 0) {
+        int scale = (base_w > 0 && *w >= base_w && *w % base_w == 0) ? *w / base_w : 1;
+        RpgView v;
+        v.hud = a->hud_exp;
+        v.page = a->char_open;
+        v.scale = scale;
+        v.g = &a->sh.g;
+        v.side = a->rpg.track ? &a->rpg : NULL;
+        const uint8_t *painted = rpg_paint(rgb, *w, *h, &v);
+        if (painted) rgb = painted;
     }
     return rgb;
 }
@@ -3832,6 +3908,7 @@ static void parallax_arm_view(const uint8_t *fb, int kind, int scene, const char
 
 static void cavern_draw(App *a, Game *g, const SmoothOfs *so)
 {
+    a->draw_kind = 1;
     a->sm_drawn_ts = vs_slot(a);
     /* split step: the scenery pass first (not for an in-between smooth picture: the split is off while a step slides) */
     const int rec = a->split == SPLIT_SPRITES && a->disp_ms > 0 && !(so && so->active) && split_scene(g) && split_alloc();
@@ -3893,6 +3970,7 @@ static void cavern_draw(App *a, Game *g, const SmoothOfs *so)
 /* The town picture: the frame, HUD and every layer, uploaded and presented (like cavern_draw). */
 static void town_draw(App *a, Town *t, const SmoothOfs *so)
 {
+    a->draw_kind = 2;
     a->sm_drawn_ts = vs_slot(a);
     /* split step (#143): the street's scenery pass first, as in cavern_draw */
     const int plain = a->disp_ms > 0 && !(so && so->active) && !t->status && !t->shop && !t->dsv_pic && !t->dissolve;
@@ -4095,6 +4173,7 @@ static void present(Game *g)
     audio_hotkeys(a, k);
     /* Paused: hand the engine a frame of nothing rather than the keys the
      * player is using to talk to the pause screen. */
+    if (a->char_page && !a->paused) rpg_tick(&a->rpg, a->speed > 0 ? a->speed : 5);
     if (a->paused) { touch_take(&a->touch, NULL); autoatk_reset(&a->atk); g->dirs = 0; g->jump = 0; set_buttons(g, 0); g->menu_key = 0; return; }
     /* #143: the controls as held now OR tapped since the last step, so a tap shorter than the step is not lost */
     TouchSample ts;
@@ -4242,6 +4321,7 @@ static void town_present(Town *t)
     if (t->dsv_pic) return;                             /* a dissolve pass reads no keys */
     const Uint8 *k = SDL_GetKeyboardState(NULL);
     audio_hotkeys(a, k);
+    if (a->char_page && !a->paused) rpg_tick(&a->rpg, a->speed > 0 ? a->speed : 5);
     if (a->paused) { touch_take(&a->touch, NULL); autoatk_reset(&a->atk); t->dirs = 0; t->buttons = 0; t->menu_key = 0; return; }
     TouchSample ts;                          /* #143: held now OR tapped since the last step, as in the cavern */
     touch_take(&a->touch, &ts);
@@ -4335,6 +4415,8 @@ static void config_capture(Config *c, const App *a, const char *dir, int backend
     c->modern_ui = a->modern_ui;        /* #152 */
     c->modern_controls = a->modern_ctl; /* #154 */
     c->legend_hide = a->legend_hide;    /* #149 */
+    if (c->hud_exp >= 0 || a->hud_exp) c->hud_exp = a->hud_exp ? 1 : 0;
+    if (c->character_page >= 0 || a->char_page) c->character_page = a->char_page ? 1 : 0;
     c->speed = a->speed;                /* #145: F9, the menu's Speed row and the touch strip's - / + */
     snprintf(c->video, sizeof c->video, "%s", video_mode_name(a->video_next >= 0 ? a->video_next : a->video));   /* #139: a menu pick is for the next start */
     snprintf(c->filter, sizeof c->filter, "%s", present_filter_name(a->filter));
@@ -4702,6 +4784,14 @@ int main(int argc, char **argv)
         if (!have_modern && cfg.modern_ui >= 0) a.modern_ui = cfg.modern_ui;   /* #152 */
         if (!have_mctl && cfg.modern_controls >= 0) a.modern_ctl = cfg.modern_controls;   /* #154 */
         if (cfg.legend_hide >= 0) a.legend_hide = cfg.legend_hide;            /* #149 */
+        if (cfg.hud_exp >= 0) a.hud_exp = cfg.hud_exp;
+        if (cfg.character_page >= 0) a.char_page = cfg.character_page;
+        if (a.char_page) {
+            rpg_side_init(&a.rpg, cfgpath);
+            rpg_side_load(&a.rpg);
+            a.rpg.track = 1;
+            rpg_bind(&a.rpg);
+        }
         if (!have_speed) {                      /* unset speed= is the loader's FF33 5, not the old digit-6 default */
             a.speed = cfg.speed >= 1 && cfg.speed <= 10 ? cfg.speed : SPEED_PLAYER_DEFAULT;
             a.frame_ms = SPEED_FRAME_MS(a.speed);
@@ -5304,6 +5394,7 @@ int main(int argc, char **argv)
             g->frame_no, game_hero_map_col(g), game_hero_map_row(g), g->hp, g->max_hp, g->exp, (unsigned)g->gold,
             g->hazard_frames, g->deaths);
     synclife_finish(&g_sl);             /* #55: wait for a push in flight, then push what is still unsent */
+    if (a.rpg.track) rpg_side_save(&a.rpg);
     if (!a.headless) { config_capture(&cfg, &a, sh->dir, audio_backend, dir != NULL || cfg.dir[0] != 0); config_save(&cfg); }
     audio_shutdown();
     shell_free(sh);
