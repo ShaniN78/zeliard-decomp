@@ -63,7 +63,10 @@ int  hd_cache_hit(void);
 int  hd_decode_count(void);
 /* Register one image already decoded to RGBA.  The buffer is copied. */
 void hd_add_rgba(int kind, int a, int b, const uint8_t *rgba, int w, int h, int logical_w);
-/* Start a picture.  Notes from the previous picture are dropped. */
+/* Start a picture.  Notes from the previous picture are dropped, and so is
+ * the playfield clip.  Call this for any frame that does not redraw the map
+ * (a shop, an inn, the church, the status screen): the previous street's
+ * notes would otherwise be painted on top of the new picture. */
 void hd_begin(void);
 /* `mask` is 64 bytes (row-major, 1 = this source pixel was drawn) for an
  * 8x8 cell, or NULL for a fully opaque rectangle.  w/h are source pixels. */
@@ -74,13 +77,26 @@ void hd_note(int kind, int a, int b, int x, int y, int w, int h, const uint8_t *
  * fx = fy = 0 and sprite = 0 is exactly hd_note. */
 void hd_note_frac(int kind, int a, int b, int x, int y, int w, int h, const uint8_t *mask,
                   double fx, double fy, int sprite);
+/* As hd_note_frac for an 8x8 blit.  `src` is the indexed colour that blit
+ * wrote, one byte per mask bit.  The composite leaves a pixel alone when the
+ * indexed frame no longer holds that colour, so a shop, a dialog or a
+ * dissolve that drew over the cell is not covered by the cell's PNG. */
+void hd_note_drawn(int kind, int a, int b, int x, int y, const uint8_t *mask, const uint8_t *src,
+                   double fx, double fy, int sprite);
+/* Playfield rectangle in the same source pixels as the notes (the stock
+ * window is x 48..272, y 14..158).  Tile, sprite, strip and parallax output
+ * is clipped to it after the fractional shift.  hd_begin clears it. */
+void hd_set_clip(int x0, int y0, int x1, int y1);
+/* Indexed frame the notes were drawn into.  NULL skips the colour check.
+ * A size other than the composite's source size skips it too. */
+void hd_bind_indexed(const uint8_t *fb, int w, int h);
 /* The replacement scale (1 when nothing larger than the original was loaded). */
 int  hd_scale(void);
 /* Enlarge `rgb` by the art scale and paint the notes, one sample per output
  * pixel.  NULL when there is nothing to change (the caller keeps `rgb`).
  * The returned buffer lives until the next call and is owned here.  A note
  * with a fractional offset is painted `interp_output_shift(frac, scale)`
- * output pixels away from the snapped cell. */
+ * output pixels away from the snapped cell, then clipped to the playfield. */
 const uint8_t *hd_composite(const uint8_t *rgb, int w, int h, int *ow, int *oh);
 /* Slide sprite notes that the cell blitter snapped, by the fractional offset
  * times `scale` (the picture's output pixels per source pixel).  Notes an HD

@@ -383,6 +383,9 @@ static void dlg_render_menu(uint8_t *fb, const Town *t)
 {
     int mx4 = t->dlg.menu_x4 + t->dlg.menu_ix4, my = t->dlg.menu_y + 3;
     vid_window(fb, 0xFF, t->dlg.menu_x4, t->dlg.menu_y, t->dlg.menu_w4, t->dlg.menu_h);
+    /* The widget is drawn over the street.  Claim it so an HD tile cannot
+     * paint back through the box. */
+    hd_note(0, 0, 0, t->dlg.menu_x4 * 4, t->dlg.menu_y, t->dlg.menu_w4 * 4, t->dlg.menu_h, NULL);
     for (int i = 0; i < 2; i++)
         vid_label_asciiz(fb, t->font, t->dlg.menu_item[i], mx4 + 3, my + 1 + i * 10, 0);
     gt_cursor(fb, mx4 + 1, my + t->dlg.menu_row * 10, 1);
@@ -393,6 +396,7 @@ static void dlg_render(uint8_t *fb, const Town *t)
     if (!t->dlg.active || !t->font) return;
     if (t->dlg.menu_left && !t->dlg.menu_n) dlg_render_menu(fb, t);  /* under the new box */
     vid_window(fb, 0xFF, t->dlg.x8 * 2, t->dlg.y, t->dlg.w4, t->dlg.h);
+    hd_note(0, 0, 0, t->dlg.x8 * 8, t->dlg.y, t->dlg.w4 * 4, t->dlg.h, NULL);
     for (int l = 0; l < t->dlg.nvis; l++) {
         int x = t->dlg.x8 * 8 + 4, y = t->dlg.y + l * 10 + 4;
         for (const char *c = t->dlg.line[l]; *c; c++) {
@@ -1187,10 +1191,35 @@ static void blit_cell8(uint8_t *fb, const Cell8 *c, const uint8_t sky[8][8],
  * 179 and -(48+179) are both 11 mod 14.  ckpd's far strip has the same
  * sign by construction; every underground capture is an entry frame, so
  * its phase is 0 and nothing measures it. */
+/* An 8x8 blit that actually landed in the playfield.  `on` is the blit's own
+ * mask (sprite bits, or the tile's opaque texels).  Pixels the blitter clipped
+ * off, and sky texels it replaced with the backdrop, are not noted: the PNG
+ * may only cover what this frame drew from the cell. */
+static void note_play(int kind, int a, int b, int x, int y,
+                      const uint8_t px[8][8], const uint8_t on[8][8],
+                      double fx, double fy, int sprite)
+{
+    if (!hd_active() && fx == 0 && fy == 0) return;
+    uint8_t m[64], src[64];
+    int any = 0;
+    for (int r = 0; r < 8; r++) {
+        for (int k = 0; k < 8; k++) {
+            int i = r * 8 + k;
+            int xx = x + k, yy = y + r;
+            int draw = on[r][k] && xx >= PF_X && xx < PF_X + PF_W && yy >= PF_Y && yy < PF_Y + PF_H;
+            m[i] = (uint8_t)draw;
+            src[i] = px[r][k];
+            any |= draw;
+        }
+    }
+    if (!any) return;
+    hd_note_drawn(kind, a, b, x, y, m, src, fx, fy, sprite);
+}
+
 /* The two near-ground strips, offered to the HD layer as fourteen 8 px
  * slices.  `which` is 0 at y142 and 1 at y150.  A slice that the 224 px
  * window would cut is skipped, so that edge keeps the original pixels. */
-static void note_strip(int which, int y, int shift)
+static void note_strip(int which, int y, int shift, const uint8_t strip[][112])
 {
     /* which 0 is the y142 strip (smooth fx[1]), 1 is y150 (fx[2]). */
     double fx = 0, fy = 0;
@@ -1201,7 +1230,15 @@ static void note_strip(int which, int y, int shift)
         for (int copy = -1; copy <= 2; copy++) {
             int x = j * 8 + shift + copy * 112;
             if (x < 0 || x + 8 > 224) continue;
-            hd_note_frac(HD_TOWN_STRIP, which, j, 48 + x, y, 8, 8, NULL, fx, fy, 0);
+            uint8_t on[8][8], px[8][8];
+            for (int r = 0; r < 8; r++)
+                for (int k = 0; k < 8; k++) {
+                    int s = (x + k - shift) % 112;
+                    if (s < 0) s += 112;
+                    px[r][k] = strip ? strip[r][s] : 0;
+                    on[r][k] = 1;
+                }
+            note_play(HD_TOWN_STRIP, which, j, 48 + x, y, px, on, fx, fy, 0);
         }
     }
 }
@@ -1255,6 +1292,7 @@ int town_npc_screen_col(const Town *t, int i, int *sc)
 void town_render(uint8_t *fb, const Town *t)
 {
     hd_begin();
+    hd_set_clip(PF_X, PF_Y, PF_X + PF_W, PF_Y + PF_H);
     /* mole.bin's furniture is painted once and never redrawn (gfx.h); keep it
      * in the persistent fb so a draw on it (the status screen's stray magic
      * name, #103) survives.  Clear only what the furniture does not cover and
@@ -1276,9 +1314,9 @@ void town_render(uint8_t *fb, const Town *t)
             else for (int y = 14; y < bd->back_y0; y++) memset(fb + y * FB_W + 48, 0, 224);
         }
         blit_strip(fb, bd->near142, 8, 142, -t->back_steps * 8 + f1);
-        note_strip(0, 142, -t->back_steps * 8 + f1);
+        note_strip(0, 142, -t->back_steps * 8 + f1, bd->near142);
         blit_strip(fb, bd->near150, 8, 150, -t->back_steps * 16 + f2);
-        note_strip(1, 150, -t->back_steps * 16 + f2);
+        note_strip(1, 150, -t->back_steps * 16 + f2, bd->near150);
     } else {
         for (int y = 14; y < TOWN_Y; y++) memset(fb + y * FB_W + 48, SKY_IDX, 224);
     }
@@ -1303,14 +1341,16 @@ void town_render(uint8_t *fb, const Town *t)
              * mask is all sky, which is how the backdrop shows through. */
             if (!t->tiles->present[v]) continue;
             int tx = 48 + c * 8 + wx, ty = TOWN_Y + r * 8;
-            blit_cell8(fb, &t->tiles->cell[v], r < 3 ? t->tiles->sky[v] : NULL, bd, tx, ty);
-            if (hd_active()) {
-                uint8_t m[64];
+            const uint8_t (*sky)[8] = r < 3 ? t->tiles->sky[v] : NULL;
+            blit_cell8(fb, &t->tiles->cell[v], sky, bd, tx, ty);
+            {
+                uint8_t on[8][8];
                 for (int rr = 0; rr < 8; rr++)
-                    for (int k = 0; k < 8; k++) m[rr * 8 + k] = t->tiles->cell[v].px[rr][k] != 0;
+                    for (int k = 0; k < 8; k++)
+                        on[rr][k] = (uint8_t)(t->tiles->cell[v].px[rr][k] != 0 && !(sky && sky[rr][k]));
                 double tfx, tfy;
                 interp_pen(IPEN_WORLD, 0, &tfx, &tfy);
-                hd_note_frac(HD_TOWN_TILE, t->map->tileset, v, tx, ty, 8, 8, m, tfx, tfy, 0);
+                note_play(HD_TOWN_TILE, t->map->tileset, v, tx, ty, t->tiles->cell[v].px, on, tfx, tfy, 0);
             }
         }
     }
@@ -1338,16 +1378,11 @@ void town_render(uint8_t *fb, const Town *t)
             int cx = sc + k / 3, cy = TOWN_NPC_ROW + k % 3;
             if (s_sm ? (cx < -1 || cx > TOWN_SCR_COLS) : (cx < 0 || cx >= TOWN_SCR_COLS)) continue;
             int nx = 48 + cx * 8 + nofs, ny = TOWN_Y + cy * 8;
-            blit_sprite(fb, &t->spr->cell[cell - 1], nx, ny);
+            const Cell2 *scell = &t->spr->cell[cell - 1];
+            blit_sprite(fb, scell, nx, ny);
             double nfx, nfy;
             interp_pen(IPEN_NPC, i, &nfx, &nfy);
-            if (hd_active() || nfx != 0 || nfy != 0) {
-                uint8_t m[64];
-                const Cell2 *scell = &t->spr->cell[cell - 1];
-                for (int rr = 0; rr < 8; rr++)
-                    for (int kk = 0; kk < 8; kk++) m[rr * 8 + kk] = scell->mask[rr][kk] != 0;
-                hd_note_frac(HD_TOWN_NPC, t->map->gfx, cell - 1, nx, ny, 8, 8, m, nfx, nfy, 1);
-            }
+            note_play(HD_TOWN_NPC, t->map->gfx, cell - 1, nx, ny, scell->px, scell->mask, nfx, nfy, 1);
         }
     }
     /* the hero: the same 2x3 layout, tman cells (0-based) */
@@ -1361,16 +1396,11 @@ void town_render(uint8_t *fb, const Town *t)
             int cx = t->hero_scr_col + k / 3, cy = TOWN_NPC_ROW + k % 3;
             if (s_sm ? (cx < -1 || cx > TOWN_SCR_COLS) : (cx < 0 || cx >= TOWN_SCR_COLS)) continue;
             int hx = 48 + cx * 8 + (s_sm ? s_sm->hx : 0), hy = TOWN_Y + cy * 8;
-            blit_sprite(fb, &t->hero->cell[cell], hx, hy);
+            const Cell2 *hcell = &t->hero->cell[cell];
+            blit_sprite(fb, hcell, hx, hy);
             double hfx, hfy;
             interp_pen(IPEN_HERO, 0, &hfx, &hfy);
-            if (hd_active() || hfx != 0 || hfy != 0) {
-                uint8_t m[64];
-                const Cell2 *hcell = &t->hero->cell[cell];
-                for (int rr = 0; rr < 8; rr++)
-                    for (int kk = 0; kk < 8; kk++) m[rr * 8 + kk] = hcell->mask[rr][kk] != 0;
-                hd_note_frac(HD_TOWN_HERO, 0, cell, hx, hy, 8, 8, m, hfx, hfy, 1);
-            }
+            note_play(HD_TOWN_HERO, 0, cell, hx, hy, hcell->px, hcell->mask, hfx, hfy, 1);
         }
     }
     dlg_render(fb, t);                                              /* 63C5 */

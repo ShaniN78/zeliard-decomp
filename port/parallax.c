@@ -462,6 +462,20 @@ const uint8_t *parallax_composite(const uint8_t *rgb, int dw, int dh)
     int vy1 = (arm.ry + arm.rh) * dh / arm.sh;
     if (vx1 > dw) vx1 = dw;
     if (vy1 > dh) vy1 = dh;
+    /* The stone frame is not a backdrop.  On the 320x200 picture the armed
+     * window is already inside the playfield; this keeps a wider rect, or a
+     * fractional camera that the caller expressed as a larger window, from
+     * painting into the frame.  Smaller test pictures are left alone. */
+    if (arm.sw == 320 && arm.sh == 200) {
+        int px0 = PARALLAX_SRC_X * dw / arm.sw;
+        int py0 = PARALLAX_SRC_Y * dh / arm.sh;
+        int px1 = (PARALLAX_SRC_X + PARALLAX_VIEW_W) * dw / arm.sw;
+        int py1 = (PARALLAX_SRC_Y + PARALLAX_CAVE_H) * dh / arm.sh;
+        if (vx0 < px0) vx0 = px0;
+        if (vy0 < py0) vy0 = py0;
+        if (vx1 > px1) vx1 = px1;
+        if (vy1 > py1) vy1 = py1;
+    }
     if (present < 1) present = dw > arm.sw ? dw / arm.sw : 1;
 
     size_t n = (size_t)dw * (size_t)dh * 3;
