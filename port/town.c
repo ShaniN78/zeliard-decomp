@@ -1163,14 +1163,25 @@ static int cell_all_palette0(const Cell8 *c)
     return 1;
 }
 
-/* Underground towns paint the open cave below y 102 as palette black (0x40),
- * not the navy parallax_punch_sky recognises.  The whole 8x8 cell has to be
- * palette 0.  A per-pixel test opens the black dither in building walls. */
-static int underground_cave_cell(const Town *t, int row, const Cell8 *c)
+/* Satono is underground even when the map byte's bit 0 was not the thing that
+ * selected the art folder: the ten-town table is the same list the backdrop
+ * loader and parallax_for_town use. */
+static int town_underground(const Town *t)
 {
-    if (row < 3) return 0;                 /* y = 78 + row*8; row 3 starts at y 102 */
-    if (!parallax_hides_backdrop() || !t->map || !(t->map->town_flags & 1)) return 0;
-    return cell_all_palette0(c);
+    if (!t->map) return 0;
+    if (t->map->town_flags & 1) return 1;
+    const ParallaxTown *p = parallax_town(t->map->index);
+    return p && p->underground;
+}
+
+/* GT_FLUSH sky-blends only rows 0-2.  Rows 3-7 draw a masked pair as colour 0,
+ * which is palette black (0x40), so the open cave under the ceiling is not
+ * navy and parallax_punch_sky never sees it.  A cell that is entirely that
+ * black is the same opening.  Black dither in a wall is neither: it is not
+ * sky-masked and the cell is not all palette 0. */
+static int underground_open(const Town *t)
+{
+    return town_underground(t) && parallax_hides_backdrop();
 }
 
 static void blit_cell8(uint8_t *fb, const Cell8 *c, const uint8_t sky[8][8],
@@ -1363,14 +1374,24 @@ void town_render(uint8_t *fb, const Town *t)
              * mask is all sky, which is how the backdrop shows through. */
             if (!t->tiles->present[v]) continue;
             int tx = 48 + c * 8 + wx, ty = TOWN_Y + r * 8;
-            const uint8_t (*sky)[8] = r < 3 ? t->tiles->sky[v] : NULL;
-            int hole = underground_cave_cell(t, r, &t->tiles->cell[v]);
+            /* Below y 102 the original paints sky-masked pairs as colour 0.
+             * With a parallax set those pixels, and a cell that is nothing
+             * but that black, are the cave showing between the buildings.
+             * The mask is the source cell, not whatever HD later composites. */
+            int open = underground_open(t);
+            const uint8_t (*sky)[8] = (r < 3 || open) ? t->tiles->sky[v] : NULL;
+            int hole = open && r >= 3 && cell_all_palette0(&t->tiles->cell[v]);
             blit_cell8(fb, &t->tiles->cell[v], sky, bd, tx, ty, hole);
             {
                 uint8_t on[8][8];
                 for (int rr = 0; rr < 8; rr++)
-                    for (int k = 0; k < 8; k++)
-                        on[rr][k] = (uint8_t)(t->tiles->cell[v].px[rr][k] != 0 && !(sky && sky[rr][k]));
+                    for (int k = 0; k < 8; k++) {
+                        int sky_px = sky && sky[rr][k];
+                        /* A hole must not be offered to HD.  The replacement
+                         * PNG (often transparent or black where the cave was)
+                         * is composited before parallax and would paint over it. */
+                        on[rr][k] = (uint8_t)(!hole && !sky_px && t->tiles->cell[v].px[rr][k] != 0);
+                    }
                 double tfx, tfy;
                 interp_pen(IPEN_WORLD, 0, &tfx, &tfy);
                 note_play(HD_TOWN_TILE, t->map->tileset, v, tx, ty, t->tiles->cell[v].px, on, tfx, tfy, 0);

@@ -18,6 +18,7 @@
 #include "town.h"
 #include "render.h"
 #include "video.h"
+#include "hd.h"
 
 static int checks, failures;
 static void ck(int ok, const char *fmt, ...)
@@ -608,7 +609,7 @@ static void t_underground(void)
 
     map.town_flags = 0;
     town_render(fb, &town);
-    ck(fb[102 * FB_W + 48] == (uint8_t)(FB_GT | 0), "an outdoor town does not open palette black");
+    ck(fb[102 * FB_W + 48] == 0, "Satono's index keeps the opening open when the flag byte is clear");
 
     map.town_flags = 1;
     parallax_arm(NULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
@@ -723,6 +724,192 @@ static void t_cave_holes(void)
     parallax_reset();
 }
 
+/* The release present order: MCGA, then HD replacements, then parallax.
+ * Satono's open cave below y 102 is sky-masked pixels drawn as palette black
+ * (0x40), often inside a tile that also holds a wall, and an HD PNG then
+ * covers the indexed colour.  A generated pack stands in for the art. */
+static void save_zoom(const char *path, const uint8_t *rgb, int w, int h,
+                      int x0, int y0, int cw, int ch, int zoom)
+{
+    int ow = cw * zoom, oh = ch * zoom;
+    uint8_t *o = (uint8_t *)malloc((size_t)ow * oh * 3);
+    if (!o) return;
+    for (int y = 0; y < oh; y++)
+        for (int x = 0; x < ow; x++) {
+            int sx = x0 + x / zoom, sy = y0 + y / zoom;
+            if (sx < 0 || sy < 0 || sx >= w || sy >= h) continue;
+            memcpy(o + ((size_t)y * ow + x) * 3, rgb + ((size_t)sy * w + sx) * 3, 3);
+        }
+    png_write_rgb(path, o, ow, oh);
+    free(o);
+}
+
+static const uint8_t *present_hd(uint8_t *fb, int *ow, int *oh)
+{
+    static uint8_t rgb[FB_W * FB_H * 3];
+    hd_bind_indexed(fb, FB_W, FB_H);
+    video_mcga_to_rgb(fb, rgb);
+    const uint8_t *pic = hd_composite(rgb, FB_W, FB_H, ow, oh);
+    if (!pic) { *ow = FB_W; *oh = FB_H; pic = rgb; }
+    return parallax_composite(pic, *ow, *oh);
+}
+
+static void t_satono_street(void)
+{
+    printf("satono street   ");
+    const char *root = "/tmp/zel_satono_street";
+    char cmd[768];
+    snprintf(cmd, sizeof cmd,
+             "rm -rf %s && mkdir -p %s/parallax/town/satono %s/parallax/town/muralla %s/town/tiles/2",
+             root, root, root, root);
+    ck(system(cmd) == 0, "satono street folders");
+    FILE *f = fopen("/tmp/zel_satono_street/parallax/town/satono/layers.ini", "w");
+    if (f) {
+        fputs("[layer]\nfile=cave.png\nfactor=0\nscale=2\nrepeat_x=on\nrepeat_y=on\nalpha=255\n", f);
+        fclose(f);
+    }
+    f = fopen("/tmp/zel_satono_street/parallax/town/muralla/layers.ini", "w");
+    if (f) {
+        fputs("[layer]\nfile=cave.png\nfactor=0\nscale=2\nrepeat_x=on\nrepeat_y=on\nalpha=255\n", f);
+        fclose(f);
+    }
+    uint8_t cyan[8 * 8 * 3];
+    for (int i = 0; i < 64; i++) { cyan[i * 3] = 0; cyan[i * 3 + 1] = 190; cyan[i * 3 + 2] = 210; }
+    ck(png_write_rgb("/tmp/zel_satono_street/parallax/town/satono/cave.png", cyan, 8, 8) == 0, "cave layer");
+    ck(png_write_rgb("/tmp/zel_satono_street/parallax/town/muralla/cave.png", cyan, 8, 8) == 0, "muralla layer");
+    /* Pillar: the open half is transparent in the HD redo, the post is pink.
+     * Wall and cobbles are opaque, the way a tile pack replaces them. */
+    uint8_t pillar[16 * 16 * 4], wall[16 * 16 * 4], cobble[16 * 16 * 4];
+    for (int y = 0; y < 16; y++)
+        for (int x = 0; x < 16; x++) {
+            int i = (y * 16 + x) * 4;
+            int open = x < 8;
+            pillar[i] = 255; pillar[i + 1] = 64; pillar[i + 2] = 160; pillar[i + 3] = open ? 0 : 255;
+            wall[i] = 255; wall[i + 1] = 140; wall[i + 2] = 0; wall[i + 3] = 255;
+            cobble[i] = 180; cobble[i + 1] = 150; cobble[i + 2] = 90; cobble[i + 3] = 255;
+        }
+    ck(png_write_rgba("/tmp/zel_satono_street/town/tiles/2/cell_02.png", pillar, 16, 16) == 0, "pillar hd");
+    ck(png_write_rgba("/tmp/zel_satono_street/town/tiles/2/cell_03.png", wall, 16, 16) == 0, "wall hd");
+    ck(png_write_rgba("/tmp/zel_satono_street/town/tiles/2/cell_04.png", cobble, 16, 16) == 0, "cobble hd");
+
+    hd_reset();
+    parallax_reset();
+    parallax_set_enabled(1);
+    parallax_set_sky(1);
+    ck(hd_load(root) >= 3, "hd tiles load");
+    ck(parallax_scan(root) >= 1 && parallax_for_town(2), "satono parallax loads");
+
+    static TownMap map;
+    static TownTiles tiles;
+    static Town town;
+    memset(&map, 0, sizeof map);
+    memset(&tiles, 0, sizeof tiles);
+    memset(&town, 0, sizeof town);
+    map.width = 40;
+    map.index = 2;                 /* Satono, even with the file flag clear */
+    map.town_flags = 0;
+    map.tileset = 2;
+    memset(town.scr_copy, 0xFE, sizeof town.scr_copy);
+    for (int r = 0; r < 8; r++)
+        for (int k = 0; k < 8; k++) {
+            tiles.cell[1].px[r][k] = (uint8_t)(FB_GT | 0);
+            tiles.cell[2].px[r][k] = (uint8_t)(k < 4 ? (FB_GT | 0) : (FB_GT | 3));
+            tiles.sky[2][r][k] = (uint8_t)(k < 4);
+            tiles.cell[3].px[r][k] = (uint8_t)((r + k) & 1 ? (FB_GT | 0) : (FB_GT | 2));
+            tiles.cell[4].px[r][k] = (uint8_t)(FB_GT | 6);
+        }
+    tiles.present[1] = tiles.present[2] = tiles.present[3] = tiles.present[4] = 1;
+    for (int c = 4; c <= 9; c++) {
+        for (int r = 0; r < 3; r++) map.grid[4 + c][r] = 2;
+        for (int r = 3; r <= 6; r++)
+            map.grid[4 + c][r] = (uint8_t)(c == 6 ? 2 : c == 8 ? 3 : 1);
+        map.grid[4 + c][7] = 4;
+    }
+    town.map = &map;
+    town.tiles = &tiles;
+    town.hero_scr_col = -1;
+
+    static uint8_t fb[FB_W * FB_H];
+    parallax_arm(fb, FB_W, FB_H, PARALLAX_TOWN, 2, 0, 0, 0,
+                 PARALLAX_SRC_X, PARALLAX_SRC_Y, PARALLAX_VIEW_W, parallax_town_rows());
+    ck(parallax_hides_backdrop(), "satono is armed from its index, not the flag byte");
+    town_render(fb, &town);
+
+    int open_x = 48 + 4 * 8, pillar_x = 48 + 6 * 8, wall_x = 48 + 8 * 8, y = 102;
+    ck(fb[y * FB_W + open_x] == 0, "an all-black opening below y 102 is a hole");
+    ck(fb[y * FB_W + pillar_x] == 0, "a sky-masked black pixel beside a post is a hole");
+    ck(fb[y * FB_W + pillar_x + 4] == (uint8_t)(FB_GT | 3), "the post itself stays");
+    ck(fb[y * FB_W + wall_x] != 0 && fb[(y + 1) * FB_W + wall_x] != 0,
+       "black dither in a wall is not a hole");
+    ck(fb[134 * FB_W + open_x] == (uint8_t)(FB_GT | 6), "the cobble row stays");
+
+    int ow = 0, oh = 0;
+    const uint8_t *after = present_hd(fb, &ow, &oh);
+    ck(ow == FB_W * 2 && oh == FB_H * 2, "hd scale 2, the release picture (got %dx%d)", ow, oh);
+    int ax = open_x * 2, ay = y * 2;
+    ck(after && after[(ay * ow + ax) * 3 + 1] == 190, "the opening shows the cave, not black");
+    ck(after && after[(ay * ow + pillar_x * 2) * 3 + 1] == 190, "the gap beside the post shows the cave");
+    ck(after && after[(ay * ow + (pillar_x + 4) * 2) * 3] == 255
+          && after[(ay * ow + (pillar_x + 4) * 2) * 3 + 2] == 160,
+       "the HD post is still the pink tile");
+    ck(after && after[(ay * ow + wall_x * 2) * 3] == 255
+          && after[(ay * ow + wall_x * 2) * 3 + 1] == 140,
+       "the HD wall covers its dither and not the cave");
+    save_zoom("/tmp/satono-street-after.png", after, ow, oh, 48 * 2, 70 * 2, 120 * 2, 80 * 2, 2);
+
+    /* The pre-fix picture: sky pixels below y 102 put back to palette black,
+     * and offered to HD the way the old note did.  Transparent HD texels then
+     * leave that black in place. */
+    static uint8_t before_fb[FB_W * FB_H];
+    memcpy(before_fb, fb, sizeof before_fb);
+    for (int c = 4; c <= 9; c++)
+        for (int r = 3; r <= 6; r++) {
+            int id = (c == 6) ? 2 : (c == 8) ? 3 : 1;
+            for (int rr = 0; rr < 8; rr++)
+                for (int k = 0; k < 8; k++)
+                    before_fb[(78 + r * 8 + rr) * FB_W + 48 + c * 8 + k] = tiles.cell[id].px[rr][k];
+        }
+    hd_begin();
+    for (int c = 4; c <= 9; c++)
+        for (int r = 0; r < 8; r++) {
+            int id = r < 3 ? 2 : r == 7 ? 4 : (c == 6) ? 2 : (c == 8) ? 3 : 1;
+            uint8_t on[64], src[64];
+            int any = 0;
+            for (int i = 0; i < 64; i++) {
+                int sky = r < 3 && tiles.sky[id][i / 8][i % 8];
+                src[i] = tiles.cell[id].px[i / 8][i % 8];
+                on[i] = (uint8_t)(src[i] != 0 && !sky);
+                any |= on[i];
+            }
+            if (any)
+                hd_note_drawn(HD_TOWN_TILE, 2, id, 48 + c * 8, 78 + r * 8, on, src, 0, 0, 0);
+        }
+    parallax_arm(before_fb, FB_W, FB_H, PARALLAX_TOWN, 2, 0, 0, 0,
+                 PARALLAX_SRC_X, PARALLAX_SRC_Y, PARALLAX_VIEW_W, parallax_town_rows());
+    int bw = 0, bh = 0;
+    const uint8_t *before = present_hd(before_fb, &bw, &bh);
+    ck(before && before[(ay * bw + ax) * 3] == 0 && before[(ay * bw + ax) * 3 + 1] == 0
+          && before[(ay * bw + ax) * 3 + 2] == 0,
+       "before the fix the opening is black");
+    ck(before && before[(ay * bw + pillar_x * 2) * 3 + 1] == 0,
+       "before the fix the gap beside the post is black");
+    save_zoom("/tmp/satono-street-before.png", before, bw, bh, 48 * 2, 70 * 2, 120 * 2, 80 * 2, 2);
+
+    /* An outdoor town with its own set keeps palette black below y 102. */
+    static uint8_t out_fb[FB_W * FB_H];
+    map.index = 1;
+    map.town_flags = 0;
+    parallax_arm(out_fb, FB_W, FB_H, PARALLAX_TOWN, 1, 0, 0, 0,
+                 PARALLAX_SRC_X, PARALLAX_SRC_Y, PARALLAX_VIEW_W, parallax_town_rows());
+    ck(parallax_hides_backdrop(), "muralla's set is armed");
+    town_render(out_fb, &town);
+    ck(out_fb[y * FB_W + pillar_x] == (uint8_t)(FB_GT | 0),
+       "an outdoor town does not open sky-masked black below y 102");
+    hd_reset();
+    parallax_reset();
+    parallax_set_sky(1);
+}
+
 static void t_logic(void)
 {
     printf("logic           ");
@@ -752,6 +939,7 @@ int main(void)
     t_muralla();  printf("ok\n");
     t_underground(); printf("ok\n");
     t_cave_holes();  printf("ok\n");
+    t_satono_street(); printf("ok\n");
     t_logic();    printf("ok\n");
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;

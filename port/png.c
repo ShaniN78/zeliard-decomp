@@ -45,17 +45,17 @@ static int chunk(FILE *f, const char *type, const uint8_t *data, size_t len)
     return fwrite(hdr, 1, 8, f) != 8 || (len && fwrite(data, 1, len, f) != len) || fwrite(c, 1, 4, f) != 4;
 }
 
-int png_write_rgb(const char *path, const uint8_t *rgb, int w, int h)
+static int png_write(const char *path, const uint8_t *px, int w, int h, int ch, int ctype)
 {
     static int init = 0;
     if (!init) { crc_init(); init = 1; }
-    size_t stride = (size_t)w * 3 + 1;
+    size_t stride = (size_t)w * (size_t)ch + 1;
     size_t rawlen = stride * (size_t)h;
     uint8_t *raw = malloc(rawlen);
     if (!raw) return -1;
     for (int y = 0; y < h; y++) {
         raw[y * stride] = 0;                             /* filter: none */
-        memcpy(raw + y * stride + 1, rgb + (size_t)y * w * 3, (size_t)w * 3);
+        memcpy(raw + y * stride + 1, px + (size_t)y * w * ch, (size_t)w * ch);
     }
     /* zlib stream with stored blocks of <= 65535 bytes */
     size_t nblocks = (rawlen + 65534) / 65535;
@@ -84,11 +84,21 @@ int png_write_rgb(const char *path, const uint8_t *rgb, int w, int h)
     fwrite(sig, 1, 8, f);
     uint8_t ihdr[13];
     put32(ihdr, (uint32_t)w); put32(ihdr + 4, (uint32_t)h);
-    ihdr[8] = 8; ihdr[9] = 2; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+    ihdr[8] = 8; ihdr[9] = (uint8_t)ctype; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
     int err = chunk(f, "IHDR", ihdr, 13) || chunk(f, "IDAT", z, zp) || chunk(f, "IEND", NULL, 0);
     free(z);
     fclose(f);
     return err ? -1 : 0;
+}
+
+int png_write_rgb(const char *path, const uint8_t *rgb, int w, int h)
+{
+    return png_write(path, rgb, w, h, 3, 2);
+}
+
+int png_write_rgba(const char *path, const uint8_t *rgba, int w, int h)
+{
+    return png_write(path, rgba, w, h, 4, 6);
 }
 
 static uint32_t be32(const uint8_t *p)
