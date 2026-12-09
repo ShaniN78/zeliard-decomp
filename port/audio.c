@@ -14,6 +14,8 @@
  * disasm/SNDSTD.asm (`S`); both files are loaded at (BASE+FF0):1100. */
 #include "audio.h"
 #include "msd.h"
+#include "midimusic.h"
+#include "musout.h"
 #include "opl2.h"
 #include "sn76496.h"
 #include "sndjr.h"
@@ -374,6 +376,17 @@ typedef struct Audio {
     /* WAV dump */
     FILE    *wav;
     long     wav_frames;
+    /* MIDI music (blob A / a .mid/.ogg override).  meng == MUS_OPL leaves this idle. */
+    int      meng, mt_on, msd_midi, override, nodirs;
+    char     song_name[16];
+    char     odirs[12][512];
+    MtPlayer mt;
+    GmMap    gm;
+    MusOut  *out;
+    OggLoop *ogg;
+    MidiSong *msong;
+    uint8_t  drum_note[8];
+    int      drum_left[8];
     /* SDL */
     int      dev_open;
 #ifdef HAVE_SDL
@@ -448,25 +461,69 @@ static void sfx_queue_tick(void)
 
 /* one 236.7 Hz INT 8 tick: the sound driver every tick, the music driver every
  * second one (STICK's [FF10] then [FF0C], docs/MUSIC.md section 1) */
+static void drum_hit(int note, int vel)
+{
+    if (!A.out) return;
+    musout_midi(A.out, 0x99, (uint8_t)note, (uint8_t)vel);
+    for (int i = 0; i < 8; i++) if (!A.drum_left[i]) {
+        A.drum_note[i] = (uint8_t)note; A.drum_left[i] = 40; return;
+    }
+}
+static void drum_age(void)
+{
+    if (!A.out) return;
+    for (int i = 0; i < 8; i++) if (A.drum_left[i] && --A.drum_left[i] == 0)
+        musout_midi(A.out, 0x89, A.drum_note[i], 0);
+}
+static void msd_to_midi(void *u, int tick, int tr, int kind, int a, int b, int c)
+{
+    unsigned off;
+    uint8_t patch[15];
+    int ch, gm;
+    (void)u; (void)tick; (void)c;
+    if (A.override || A.music.music_off || A.music.paused || !A.out) return;
+    ch = tr < 6 ? tr : 9;
+    if (kind == MSD_ON) musout_midi(A.out, (uint8_t)(0x90 | ch), (uint8_t)a, (uint8_t)b);
+    else if (kind == MSD_OFF) musout_midi(A.out, (uint8_t)(0x80 | ch), (uint8_t)a, 0);
+    else if (kind == MSD_DRUM) drum_hit(a, b);
+    else if (kind == MSD_VOL) musout_midi(A.out, (uint8_t)(0xB0 | ch), 7, (uint8_t)a);
+    else if (kind == MSD_INSTR) {
+        off = (unsigned)A.music.opl_instr + 15u * (unsigned)a;
+        for (int i = 0; i < 15; i++) patch[i] = off + (unsigned)i < A.music.blen ? A.music.b[off + (unsigned)i] : 0;
+        gm = gm_opl_program(&A.gm, A.song_name, tr, a, patch, 60);
+        musout_midi(A.out, (uint8_t)(0xC0 | ch), (uint8_t)gm, 0);
+    }
+}
+static float music_gain(void);
+static void music_clock(void)
+{
+    if (A.mt_on) mt_driver_tick(&A.mt);
+    else {
+        msd_driver_tick(&A.music);
+        if (A.meng == MUS_OPL && A.backend == AUDIO_SPEAKER) {
+            uint16_t d = msd_speaker_divisor(&A.music);
+            A.spk_div = d; A.spk_on = d != 0; A.spk_music = d;
+        }
+    }
+    if (A.msd_midi) drum_age();
+    if (A.out && A.meng == MUS_NATIVE) musout_set_gain(A.out, music_gain());
+}
 static void int8_tick(void)
 {
     if (A.q_gap || A.q_n) sfx_queue_tick();
     if (A.backend == AUDIO_TANDY) {
         sndjr_tick(&A.jr, &A.sfx_request);
-        msd_jr_int8(&A.music);
+        if (A.meng == MUS_OPL) msd_jr_int8(&A.music);
+        else if (--A.div2 <= 0) { A.div2 = 2; music_clock(); }
         A.int8_count++;
         return;
     }
     uint8_t was = A.sfx.claim;
     sfx_tick(&A.sfx, &A.sfx_request);
-    if (A.backend == AUDIO_ADLIB && A.sfx.claim != was) msd_claim_opl(&A.music, A.sfx.claim);
+    if (A.backend == AUDIO_ADLIB && A.meng == MUS_OPL && A.sfx.claim != was) msd_claim_opl(&A.music, A.sfx.claim);
     if (--A.div2 <= 0) {
         A.div2 = 2;
-        msd_driver_tick(&A.music);
-        if (A.backend == AUDIO_SPEAKER) {
-            uint16_t d = msd_speaker_divisor(&A.music);
-            A.spk_div = d; A.spk_on = d != 0; A.spk_music = d;
-        }
+        music_clock();
     }
     if (A.backend == AUDIO_SPEAKER && A.sfx.spk_own) { A.spk_div = A.sfx.spk_div; A.spk_on = 1; }
 }
@@ -495,6 +552,26 @@ void audio_set_turbo(int mult) { g_ff = mult < 1 ? 1 : mult > 16 ? 16 : mult; }
 #endif
 int audio_turbo(void) { return ff_get(); }
 
+static float music_gain(void)
+{
+    int level = 0, off = 0, stopped = 0;
+    if (A.mt_on) { level = A.mt.sync[4]; off = A.mt.music_off; stopped = A.mt.stopped; }
+    else if (A.msd_midi) { level = A.music.sync[4]; off = A.music.music_off; stopped = A.music.stopped; }
+    if (off || stopped) return 0;
+    return (255 - level) / 255.f;
+}
+static float music_sample(void)
+{
+    float m, g;
+    if (A.meng == MUS_OPL) return 0;
+    g = music_gain();
+    if (A.ogg) m = ogg_sample(A.ogg, A.rate);
+    else if (A.msong) {
+        midi_song_sample(A.msong, A.rate, musout_midi, A.out, musout_all_off, A.out);
+        m = musout_sample(A.out);
+    } else m = musout_sample(A.out);
+    return m * g;
+}
 static void render(float *out, int n)
 {
     const double tick_step = INT8_HZ * ff_get() / A.rate;  /* one read per chunk: the rate never changes mid-chunk */
@@ -503,6 +580,7 @@ static void render(float *out, int n)
         while (A.tick_acc >= 1.0) { A.tick_acc -= 1.0; int8_tick(); }
         double v = A.backend == AUDIO_ADLIB ? opl2_sample(&A.opl)
                  : A.backend == AUDIO_TANDY ? sn76496_sample(&A.sn) : speaker_sample();
+        if (A.meng != MUS_OPL) v += music_sample() * 0.7;
         double y = v - A.dc_x1 + 0.9993 * A.dc_y1;
         A.dc_x1 = v; A.dc_y1 = y; v = y;
         if (v > 1.0) v = 1.0;
@@ -526,6 +604,77 @@ static void sdl_cb(void *u, Uint8 *stream, int bytes)
     }
 }
 #endif
+
+static int pref_engine = MUS_AUTO, pref_announce, pref_ndir;
+static char pref_sf[1024], pref_map[1024], pref_dir[12][512];
+
+void audio_set_music(int engine, const char *sf, const char *map, const char *const *dirs, int ndirs)
+{
+    pref_engine = engine;
+    pref_announce = 1;
+    pref_sf[0] = pref_map[0] = 0;
+    if (sf) snprintf(pref_sf, sizeof pref_sf, "%s", sf);
+    if (map) snprintf(pref_map, sizeof pref_map, "%s", map);
+    pref_ndir = 0;
+    if (!dirs) return;
+    for (int i = 0; i < ndirs && pref_ndir < 12; i++) {
+        if (!dirs[i] || !dirs[i][0]) continue;
+        snprintf(pref_dir[pref_ndir], sizeof pref_dir[0], "%s", dirs[i]);
+        pref_ndir++;
+    }
+}
+
+static void music_engine_boot(void)
+{
+    const char *dirs[12];
+    char sf[1024];
+    int eng = pref_engine, have;
+    gm_map_init(&A.gm);
+    A.nodirs = 0;
+    for (int i = 0; i < pref_ndir && i < 12; i++) {
+        snprintf(A.odirs[A.nodirs], sizeof A.odirs[0], "%s", pref_dir[i]);
+        dirs[A.nodirs] = A.odirs[A.nodirs];
+        A.nodirs++;
+    }
+    if (pref_map[0]) gm_map_load(&A.gm, pref_map);
+    else for (int i = 0; i < A.nodirs; i++) {
+        char map[1100];
+        snprintf(map, sizeof map, "%s/music_gm.map", A.odirs[i]);
+        if (!gm_map_load(&A.gm, map)) break;
+        snprintf(map, sizeof map, "%s/music/music_gm.map", A.odirs[i]);
+        if (!gm_map_load(&A.gm, map)) break;
+    }
+    have = mus_find_soundfont(pref_sf[0] ? pref_sf : NULL, dirs, A.nodirs, sf, sizeof sf);
+    if (!pref_announce && eng == MUS_AUTO && !have) { A.meng = MUS_OPL; return; }
+    if (eng == MUS_AUTO) eng = have ? MUS_MIDI : MUS_OPL;
+    if (eng == MUS_NATIVE && !musout_native_possible()) {
+        if (pref_announce) fprintf(stderr, "[audio] midi-native is a Windows MIDI port; using %s\n", have ? "midi" : "opl");
+        eng = have ? MUS_MIDI : MUS_OPL;
+    }
+    if (eng == MUS_MIDI && !have) {
+        if (pref_announce) fprintf(stderr, "[audio] music=midi and no soundfont was found; using opl\n");
+        eng = MUS_OPL;
+    }
+    if (eng == MUS_MIDI) {
+        A.out = musout_open(0, sf, A.rate);
+        if (!A.out) {
+            if (pref_announce) fprintf(stderr, "[audio] cannot load %s; using opl\n", sf);
+            eng = MUS_OPL;
+        }
+    } else if (eng == MUS_NATIVE) {
+        A.out = musout_open(1, NULL, A.rate);
+        if (!A.out) {
+            if (pref_announce) fprintf(stderr, "[audio] MIDI output did not open; using opl\n");
+            eng = MUS_OPL;
+        }
+    }
+    A.meng = eng;
+    if (pref_announce) {
+        if (eng == MUS_MIDI) fprintf(stderr, "[audio] music: midi (%s)\n", sf);
+        else if (eng == MUS_NATIVE) fprintf(stderr, "[audio] music: midi-native\n");
+        else fprintf(stderr, "[audio] music: opl\n");
+    }
+}
 
 int audio_sfx_load(const char *dir, int backend)
 {
@@ -569,6 +718,7 @@ int audio_init(const char *dir, int backend, int want_sdl)
 #endif
     opl2_reset(&A.opl, A.rate);
     sn76496_init(&A.sn, SN_CLOCK_TANDY, A.rate);
+    music_engine_boot();
     A.on = 1;
 #ifdef HAVE_SDL
     if (A.dev_open) SDL_PauseAudioDevice(A.dev, 0);
@@ -587,6 +737,10 @@ void audio_shutdown(void)
     free(A.sfx.drv); A.sfx.drv = NULL;
     sndjr_free(&A.jr);
     free(A.score); A.score = NULL;
+    musout_close(A.out); A.out = NULL;
+    ogg_close(A.ogg); A.ogg = NULL;
+    midi_song_close(A.msong); A.msong = NULL;
+    A.mt_on = A.msd_midi = A.override = 0;
     A.on = 0;
 }
 
@@ -695,31 +849,106 @@ void audio_music_model_ticks(int n)
     }
 }
 
-/* INT 60h AX=0 on the resource named by the 9E53 table */
-static void device_start(int idx)
+static const char *score_name_for(int idx, int archive, int index)
 {
-    if (!A.on) return;
-    size_t len;
-    uint8_t *res = sar_load(A.dir, MUSIC[idx].archive, MUSIC[idx].index, 1, &len);
-    if (!res) { fprintf(stderr, "note: cannot load %s.MSD\n", MUSIC[idx].name); return; }
-    const uint8_t *blob; size_t bl;
-    if (msd_split(res, len, &blob, &bl)) { free(res); return; }
+    if (idx >= 0 && idx < 14) return MUSIC[idx].name;
+    if (archive == 0 && index == 39) return "zopn";
+    if (archive == 0 && index == 38) return "zend";
+    if (archive == 2 && index == 94) return "mfan";
+    return NULL;
+}
+static void override_stop(void)
+{
+    ogg_close(A.ogg); A.ogg = NULL;
+    midi_song_close(A.msong); A.msong = NULL;
+    A.override = 0;
+}
+static void override_start(const char *name)
+{
+    char path[1024];
+    const char *dirs[12];
+    size_t n;
+    override_stop();
+    if (!name || A.meng == MUS_OPL) return;
+    for (int i = 0; i < A.nodirs; i++) dirs[i] = A.odirs[i];
+    if (!mus_find_override(name, dirs, A.nodirs, path, sizeof path)) return;
+    n = strlen(path);
+    if (n > 4 && !strcmp(path + n - 4, ".ogg")) A.ogg = ogg_open(path);
+    else A.msong = midi_song_open(path);
+    if (!A.ogg && !A.msong) { fprintf(stderr, "[audio] cannot play %s\n", path); return; }
+    A.override = 1;
+    fprintf(stderr, "[audio] music file %s\n", path);
+}
+static int dev_stopped(void)
+{
+    if (!A.on) return 1;
+    if (A.mt_on) return A.mt.stopped != 0;
+    return A.music.stopped != 0;
+}
+/* INT 60h AX=0.  MIDI prefers blob A (the Roland arrangement). */
+static void begin_score(uint8_t *res, size_t len, int idx, int archive, int index)
+{
+    const uint8_t *blobB;
+    size_t bl;
+    const char *name;
+    if (msd_split(res, len, &blobB, &bl)) { free(res); return; }
+    name = score_name_for(idx, archive, index);
     audio_lock();
     free(A.score);
     A.score = res;
-    A.music.opl = opl_sink; A.music.opl_u = &A;
-    A.music.sn = sn_sink; A.music.sn_u = &A;
-    if (msd_start(&A.music, A.score + (blob - res), bl, music_mode()) != 0)
-        A.music.stopped = 0xFF;
+    A.mt_on = 0;
+    A.msd_midi = 0;
+    memset(A.drum_left, 0, sizeof A.drum_left);
+    if (name) snprintf(A.song_name, sizeof A.song_name, "%s", name);
+    else A.song_name[0] = 0;
+    if (A.out) musout_all_off(A.out);
+    override_start(A.song_name);
+    if (A.meng == MUS_OPL) {
+        A.music.opl = opl_sink; A.music.opl_u = &A;
+        A.music.sn = sn_sink; A.music.sn_u = &A;
+        A.music.ev = NULL;
+        if (msd_start(&A.music, A.score + (blobB - res), bl, music_mode()) != 0)
+            A.music.stopped = 0xFF;
+    } else {
+        const uint8_t *blobA = res + 4;
+        size_t al = (size_t)(blobB - blobA);
+        if (mt_valid(blobA, al)) {
+            mt_init(&A.mt);
+            A.mt.midi = musout_midi;
+            A.mt.midi_u = A.out;
+            A.mt.silent = (uint8_t)(A.override ? 1 : 0);
+            if (mt_start(&A.mt, blobA, al, &A.gm, A.song_name) != 0) A.mt.stopped = 0xFF;
+            else A.mt_on = 1;
+            A.mt.silent = (uint8_t)(A.override ? 1 : 0);
+        } else {
+            fprintf(stderr, "[audio] %s: no Roland arrangement, translating AdLib\n", name ? name : "score");
+            A.music.opl = NULL;
+            A.music.sn = NULL;
+            A.music.ev = msd_to_midi;
+            A.music.ev_u = &A;
+            if (msd_start(&A.music, A.score + (blobB - res), bl, MSD_ADLIB) != 0)
+                A.music.stopped = 0xFF;
+            else A.msd_midi = 1;
+        }
+    }
     A.music_idx = idx;
     audio_unlock();
+}
+static void device_start(int idx)
+{
+    size_t len;
+    uint8_t *res;
+    if (!A.on) return;
+    res = sar_load(A.dir, MUSIC[idx].archive, MUSIC[idx].index, 1, &len);
+    if (!res) { fprintf(stderr, "note: cannot load %s.MSD\n", MUSIC[idx].name); return; }
+    begin_score(res, len, idx, MUSIC[idx].archive, MUSIC[idx].index);
 }
 
 /* ------------------------------------------------------------- control */
 void audio_music(int idx)
 {
     if (A.music_locked || A.music_hold || idx < 0 || idx >= 14) return;
-    if (idx == M.c8 && !M.stopped && !(A.on && A.music.stopped)) return;
+    if (idx == M.c8 && !M.stopped && !(A.on && dev_stopped())) return;
     model_start(idx);
     device_start(idx);
 }
@@ -824,17 +1053,7 @@ void audio_music_play_res(int archive, int index)
     size_t len;
     uint8_t *res = sar_load(A.dir, archive, index, 1, &len);
     if (!res) return;
-    const uint8_t *blob; size_t bl;
-    if (msd_split(res, len, &blob, &bl)) { free(res); return; }
-    audio_lock();
-    free(A.score);
-    A.score = res;
-    A.music.opl = opl_sink; A.music.opl_u = &A;
-    A.music.sn = sn_sink; A.music.sn_u = &A;
-    if (msd_start(&A.music, A.score + (blob - res), bl, music_mode()) != 0)
-        A.music.stopped = 0xFF;
-    A.music_idx = -1;
-    audio_unlock();
+    begin_score(res, len, -1, archive, index);
 }
 
 /* ------------------------------------------------------------ score clock
@@ -872,24 +1091,35 @@ int  audio_clock_sync0(void) { return V_on ? V.sync[0] : 0; }
 
 int audio_music_stopped(void)
 {
-    return A.on ? (A.music.stopped != 0) : 1;
+    return dev_stopped();
 }
 
 int audio_music_sync0(void)
 {
-    return A.on ? A.music.sync[0] : 0;
+    if (!A.on) return 0;
+    return A.mt_on ? A.mt.sync[0] : A.music.sync[0];
 }
 
 void audio_music_sync0_clear(void)
 {
-    if (A.on) { audio_lock(); A.music.sync[0] = 0; audio_unlock(); }
+    if (!A.on) return;
+    audio_lock();
+    if (A.mt_on) A.mt.sync[0] = 0;
+    A.music.sync[0] = 0;
+    audio_unlock();
 }
 
 void audio_music_stop(void)
 {
     M.stopped = 0xFF;                                   /* AX=1: FF26 = FF, FF24/FF25 stay */
     if (!A.on) return;
-    audio_lock(); msd_stop(&A.music); A.music_idx = -1; audio_unlock();
+    audio_lock();
+    if (A.mt_on) mt_stop(&A.mt);
+    else msd_stop(&A.music);
+    if (A.out) musout_all_off(A.out);
+    override_stop();
+    A.music_idx = -1;
+    audio_unlock();
 }
 /* town.bin 6EF8..6F05: the shop's return restarts the town score from its
  * first bar (INT 60h AX=0 on arena:3000 again), whether or not it was stopped. */
@@ -901,7 +1131,11 @@ void audio_music_restart(int idx)
 void audio_music_pause(int on)
 {
     if (!A.on) return;
-    audio_lock(); msd_pause(&A.music, on); audio_unlock();
+    audio_lock();
+    if (A.mt_on) mt_pause(&A.mt, on);
+    else msd_pause(&A.music, on);
+    if (on && A.out) musout_all_off(A.out);
+    audio_unlock();
 }
 void audio_music_fade(int rate)
 {
@@ -912,13 +1146,20 @@ void audio_music_fade(int rate)
                                          * ...) match 9 + 10 per frame.  Other pokes land elsewhere in their frame, and
                                          * frames are not all the same length (a boss kill's), so FF25 is not compared */
     if (!A.on) return;
-    audio_lock(); A.music.sync[3] = (uint8_t)rate; A.music.fade_wait = 1; audio_unlock();
+    audio_lock();
+    A.music.sync[3] = (uint8_t)rate; A.music.fade_wait = 1;
+    if (A.mt_on) { A.mt.sync[3] = (uint8_t)rate; A.mt.fade_wait = 1; }
+    audio_unlock();
 }
 /* F1: INT 60h AX=2 CL = the current off-flag.  Returns the new state. */
 int audio_music_enable(int on)
 {
     if (!A.on) return 0;
-    audio_lock(); msd_enable(&A.music, on); audio_unlock();
+    audio_lock();
+    if (A.mt_on) mt_enable(&A.mt, on);
+    else msd_enable(&A.music, on);
+    if (!on && A.out) musout_all_off(A.out);
+    audio_unlock();
     return on;
 }
 /* F2: FF27, the sound driver's own off flag (SNDADLIB 1115) */

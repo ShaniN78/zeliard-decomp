@@ -452,7 +452,106 @@ part is the drum-kit slot).
   and Tandy). No renderer (fluidsynth/timidity) is installed on this machine, so the
   audio itself was not checked.
 
-## 7. Open points
+## 7. Port playback
+
+`port/midimusic.c` plays blob A in real time on the same 118.35 Hz driver tick
+and the same tempo accumulator as `port/msd.c`. Note numbers, gates, program
+changes, volume, pan and pitch bend become MIDI messages. `E0` is stored
+inverted, as in §5. The messages go to TinySoundFont (a `.sf2` the player
+supplies) or, on Windows, to `midiOutShortMsg`. `music=opl` keeps blob B on
+the original chip. Scores with no usable blob A are translated from blob B
+through `gm_program_for_opl`. `hd/music/<name>.mid` and `.ogg` replace the
+sound only; the score still advances so `FF21` and the fade stay in time.
+`--export-midi` writes the same stream as a type-1 SMF at PPQ 24 with one loop
+body and `loop start` / `loop end` markers.
+
+Sound effects stay on the chip selected by `audio=` (`adlib`, `speaker`, or
+`tandy`). That chip is also the music when `music=opl`.
+
+| `music` | what you hear |
+|---|---|
+| `midi` | the Roland arrangement, rendered with a SoundFont |
+| `opl` | the original chip (AdLib, speaker, or Tandy) |
+| `midi-native` | the same MIDI messages, sent to the Windows MIDI mapper (`midiOutShortMsg`). On any other system this falls back to `midi` if a SoundFont was found, otherwise `opl` |
+
+Leave the key unset and the port uses `midi` when it finds a SoundFont, and
+`opl` when it does not. `music=0` and `music=1` are still the F1 mute. After
+you quit, a file that has both is saved as `music=1` plus `music_engine=midi`
+so the mute and the engine do not overwrite each other. `--music-mode` is the
+same choice for one run.
+
+### SoundFont
+
+Nothing in this repository is a SoundFont. The one to get is **GeneralUser GS**
+by S. Christian Collins, which is free to use and sounds like a General MIDI
+module:
+
+https://schristiancollins.com/generaluser
+
+The current download unpacks to a file named like `GeneralUser-GS.sf2` (about
+30 MB). Put that file in any of these places:
+
+- next to `zeliard` / `zeliard.exe`
+- `hd/GeneralUser-GS.sf2` or `mods/GeneralUser-GS.sf2`
+- the path in `music_soundfont=`
+
+`music.sf2`, `FluidR3_GM.sf2` and `TimGM6mb.sf2` are recognised too.
+`TimGM6mb` is the small one if the 30 MB bank is more than you want.
+The Windows zip does not include a SoundFont. `music=midi-native` does not
+need one: Windows plays it on the Microsoft GS Wavetable, which is plainer
+than GeneralUser GS.
+
+The MT-32 presets are mapped to General MIDI programs (the table in
+`tools/msd2mid.py`). It is a musical approximation: a "Sho" part becomes a
+GM instrument, not an MT-32. Vibrato and the OPL envelopes are not in this
+stream.
+
+### Editing the map
+
+`music_map=` points at a text file. `docs/music_gm.map` is a commented
+example. Lines:
+
+```
+mt32 48 48
+song mus1 0 24
+song mus1 rhythm 0
+opl 3 38
+```
+
+`mt32` remaps one MT-32 preset (0–127) to a GM program. `song` overrides one
+channel of one score (`0`–`8`, or `rhythm`). `opl` overrides one AdLib patch
+number on the fallback path. Names are `mgt1`, `ugm1`, `mgt2`, `ugm2`,
+`mus1`…`mus8`, `mbos`, `mmao`, `zopn`, `zend`, `mfan`.
+
+### Hearing and replacing a song
+
+```
+zeliard --export-midi ./midi-out
+```
+
+That writes one `.mid` per score (type 1, 24 ticks to a quarter, the original
+tempo, and `loop start` / `loop end` markers around one loop). Open them in a
+DAW. To replace what the game plays, drop a file in the replacement folder:
+
+```
+hd/music/mus1.mid
+hd/music/zopn.ogg
+mods/music/mbos.ogg
+```
+
+`.ogg` wins when both exist. The file loops (the markers, or the whole file
+if there are none). The original score still runs silently, so the ending's
+music cue and the fade still happen on time; you only change the sound.
+`--export-midi` needs the game data. It does not start the game.
+
+| key | meaning |
+|---|---|
+| `music` | `opl`, `midi`, or `midi-native`. Unset means `midi` when a SoundFont is found, otherwise `opl`. `0`/`1` is still the F1 mute. |
+| `music_engine` | the same three names. A saved ini writes this next to `music=0`/`1` so the mute does not erase the choice. |
+| `music_soundfont` | path to a `.sf2` |
+| `music_map` | optional GM override file (`docs/music_gm.map`) |
+
+## 8. Open points
 
 * The pitch mappings are derived from the chip formulas, not measured; the
   STD-vs-JR octave difference (§3.1) should be confirmed in DOSBox with the two

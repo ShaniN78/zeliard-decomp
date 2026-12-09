@@ -18,7 +18,7 @@ CORE = sar.o gfx.o map.o physics.o render.o png.o enemy.o ai.o combat.o shots.o 
        config.o autoatk.o statekeys.o restore.o speed.o mapview.o smooth.o menu.o menufont.o legend.o prompt.o \
        gd.o cutscene.o tear.o \
        video.o video_mcga.o video_cga.o video_ega.o video_hgc.o video_tandy.o video_gd.o \
-       upscale.o hd.o interp.o parallax.o
+       upscale.o hd.o interp.o parallax.o midimusic.o musout.o stb_vorbis.o
 # PNG replacement art inflates with miniz.  The sync objects already link it;
 # every other binary that pulls CORE needs the same .o exactly once.
 CORE += miniz.o
@@ -32,6 +32,12 @@ ifneq ($(strip $(SDL_LIBS)),)
   SDL_ONLY += input.o
 endif
 LIBS += -lm
+# music=midi-native uses midiOutShortMsg.  winmm is a Windows system DLL
+# (already on the release zip's allow-list); TinySoundFont is the header in
+# third_party and needs no DLL of its own.
+ifneq (,$(findstring mingw,$(shell $(CC) -dumpmachine 2>/dev/null)))
+  LIBS += -lwinmm
+endif
 
 # Save sync (#55).  libcurl is optional, found the way SDL is: without it the
 # stub net backend links and `--sync` says "built without network support".
@@ -160,6 +166,15 @@ test_sync: test_sync.o $(SYNC_OBJ)
 
 miniz.o: third_party/miniz/miniz.c third_party/miniz/miniz.h
 	$(CC) $(CFLAGS) -w -DMINIZ_NO_STDIO -c -o $@ $<
+
+stb_vorbis.o: third_party/stb/stb_vorbis.c
+	$(CC) $(CFLAGS) -w -c -o $@ $<
+
+# TinySoundFont builds its generator table with a null-pointer subtraction
+# (the usual offsetof shape).  UBSan treats that as a hit, so this one object
+# is not instrumented; the rest of the port still is.
+musout.o: musout.c musout.h third_party/tinysoundfont/tsf.h
+	$(CC) $(CFLAGS) -fno-sanitize=all -w -c -o $@ $<
 
 sync.o test_sync.o: sync.h net.h config.h third_party/miniz/miniz.h
 synclife.o test_sync.o: synclife.h

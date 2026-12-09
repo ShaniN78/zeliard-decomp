@@ -1,0 +1,15 @@
+# GM overrides for the MIDI music backend.  Point music_map= at a copy of
+# this file and uncomment the lines you want.  Missing lines keep the built-in
+# MT-32 to General MIDI table (tools/msd2mid.py).
+#
+#   mt32 <preset 0-127> <gm program 0-127>
+#   song <name> <channel 0-8 or rhythm> <gm program>
+#   opl  <patch 0-127> <gm program>     AdLib fallback only
+#
+# Names: mgt1 ugm1 mgt2 ugm2 mus1 mus2 mus3 mus4 mus5 mus6 mus7 mus8
+#        mbos mmao zopn zend mfan
+
+# mt32 0 0
+# song mus1 0 24
+# song mus1 rhythm 0
+# opl 3 38

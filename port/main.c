@@ -2655,7 +2655,8 @@ static void usage(void)
         "               [--screenshot N out.png] [--script SCRIPT] [--scale N] [--aspect A] [--filter F] [--upscale U] [--fullscreen] [--speed N]\n"
         "               [--jump-height N] [--fall-speed N] [--jump-couple off|conveyor|ice|both] [--hd DIR]\n"
         "               [--frames N] [--sound] [--verbose]\n"
-        "               [--no-music] [--speaker | --tandy | --audio adlib|speaker|tandy] [--music N] [--dump-audio FILE.wav]\n"
+        "               [--no-music] [--speaker | --tandy | --audio adlib|speaker|tandy] [--music N] [--music-mode opl|midi|midi-native]\n"
+        "               [--export-midi DIR] [--dump-audio FILE.wav]\n"
         "  --dir       directory holding ZELRES1-3.SAR (default: --dir, else $ZELIARD_DATA,\n"
         "              else the folder the config remembered, else <exe>/zeliard, else\n"
         "              zeliard/, ../zeliard/, ./)\n"
@@ -2696,7 +2697,11 @@ static void usage(void)
         "              conveyor kick (max_rise>>1) and/or the ice-slide refill.\n"
         "  --hd DIR    folder of replacement PNGs (also hd/ and mods/ next to the executable,\n"
         "              next to the game files, and in the working directory; hd= / mods=\n"
-        "              in zeliard.ini).  See REMAKE.md.\n"
+        "              in zeliard.ini).  See REMAKE.md.  Music overrides are\n"
+        "              DIR/music/<song>.ogg or .mid (mus1, zopn, ...).\n"
+        "  --music-mode M   opl (original chip), midi (SoundFont) or midi-native\n"
+        "              (Windows MIDI mapper).  Default: midi when a .sf2 is found, else opl.\n"
+        "  --export-midi DIR   write each score as a Standard MIDI file and exit.\n"
         "  --touch M   on-screen touch controls: auto (default: shown on the first touch,\n"
         "              hidden again by keyboard or controller use), on or off; size, opacity and\n"
         "              height are touch.size / touch.opacity / touch.height in zeliard.ini,\n"
@@ -4455,6 +4460,8 @@ int main(int argc, char **argv)
     const char *wav_path = NULL;
     const char *gd_art_name = NULL, *gd_art_path = NULL;
     int want_audio = 1, audio_backend = AUDIO_ADLIB, music_force = -2;
+    int music_mode = MUS_AUTO, have_mm = 0;
+    const char *export_midi = NULL;
     /* #42: which settings the command line named, so the config can fill in
      * only the rest (a flag always wins). */
     int have_scale = 0, have_fullscreen = 0, have_zoom = 0, have_smooth = 0, have_wide = 0, have_video = 0, have_filter = 0,
@@ -4587,6 +4594,12 @@ int main(int argc, char **argv)
         }
         else if (!strcmp(argv[i], "--dump-audio") && i + 1 < argc) wav_path = argv[++i];
         else if (!strcmp(argv[i], "--music") && i + 1 < argc) music_force = (int)strtol(argv[++i], NULL, 0);
+        else if (!strcmp(argv[i], "--music-mode") && i + 1 < argc) {
+            music_mode = mus_engine_by_name(argv[++i]);
+            if (music_mode < 0) { fprintf(stderr, "--music-mode: opl, midi or midi-native\n"); return 2; }
+            have_mm = 1;
+        }
+        else if (!strcmp(argv[i], "--export-midi") && i + 1 < argc) export_midi = argv[++i];
         else if (!strcmp(argv[i], "--sword") && i + 1 < argc) dbg_sword = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--shield") && i + 1 < argc) dbg_shield = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--level") && i + 1 < argc) dbg_level = atoi(argv[++i]);
@@ -4772,6 +4785,12 @@ int main(int argc, char **argv)
 #endif
     const char *gdir = shell_find_dir(dir);
     if (!gdir) { no_game_files(cfgpath, datadir, a.headless); return 1; }
+    if (export_midi) {
+        int n = mus_export_dir(gdir, export_midi, cfg.music_map[0] ? cfg.music_map : NULL);
+        if (n < 0) { fprintf(stderr, "no scores exported (game data missing, or the folder could not be created)\n"); return 1; }
+        fprintf(stderr, "exported %d MIDI files to %s\n", n, export_midi);
+        return 0;
+    }
     /* --sync is a tool run (#55): it reads/writes the .usr files and the sync
      * link record, never the player's config, and exits before any engine start. */
     if (sync_action) return sync_cli(&cfg, cfgpath, gdir, sync_action, sync_force, sync_key_opt, sync_base_opt);
@@ -4845,6 +4864,27 @@ int main(int argc, char **argv)
      * the scripted runs stay silent and do no extra work. */
     a.audio_cur = audio_backend;
     if (want_audio && (!a.headless || wav_path)) {
+        const char *mdirs[12];
+        char beside[6][CONFIG_PATH_MAX];
+        int nd = 0, nb = 0;
+        const char *ex = shell_exe_dir();
+        int eng = have_mm ? music_mode : (cfg.music_engine[0] ? mus_engine_by_name(cfg.music_engine) : MUS_AUTO);
+        if (eng < 0) eng = MUS_AUTO;
+        if (ex && *ex) mdirs[nd++] = ex;
+        if (a.hd_dir) mdirs[nd++] = a.hd_dir;
+        if (cfg.mods[0]) mdirs[nd++] = cfg.mods;
+        if (ex && *ex && nb < 6) {
+            snprintf(beside[nb], sizeof beside[0], "%s/hd", ex); mdirs[nd++] = beside[nb++];
+            snprintf(beside[nb], sizeof beside[0], "%s/mods", ex); mdirs[nd++] = beside[nb++];
+        }
+        if (nb < 6) {
+            snprintf(beside[nb], sizeof beside[0], "%s/hd", gdir); mdirs[nd++] = beside[nb++];
+            snprintf(beside[nb], sizeof beside[0], "%s/mods", gdir); mdirs[nd++] = beside[nb++];
+        }
+        mdirs[nd++] = gdir;
+        mdirs[nd++] = "hd";
+        mdirs[nd++] = "mods";
+        audio_set_music(eng, cfg.music_soundfont, cfg.music_map, mdirs, nd);
         audio_init(gdir, audio_backend, wav_path == NULL && !a.headless);
         if (!music_on) audio_music_enable(0);       /* #42: the config's F1 state */
         if (!sfx_on)   audio_sfx_enable(0);         /* ... and F2 */
