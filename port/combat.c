@@ -4,6 +4,7 @@
 #include "enemy.h"
 #include "audio.h"
 #include "gfx.h"
+#include "rpg.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -113,7 +114,11 @@ void enemy_killed(Game *g, MapObj *o)
 /* 0x96C1 */
 void kill_with_exp(Game *g, MapObj *o)
 {
-    if (!(o->type & 0x10) && g->ai) exp_add(g, g->ai->exp[o->type & 0xF]);
+    if (!(o->type & 0x10) && g->ai) {
+        exp_add(g, g->ai->exp[o->type & 0xF]);
+        /* side-file bestiary; a no-op unless character_page bound a tracker */
+        rpg_note_kill(g->map ? g->map->cavern : 0, o->type & 7);
+    }
     enemy_killed(g, o);
 }
 

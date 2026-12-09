@@ -59,6 +59,8 @@ typedef struct Config {
     int  modern_ui;                     /* Modern UI (#152): 0/1; -1 = unset (on on Android, off elsewhere) */
     int  modern_controls;               /* Modern controls (#154: JUMP its own button, Xbox-style face buttons): 0/1; -1 = unset (on on Android, off elsewhere) */
     int  legend_hide;                   /* #149 the legend hides what has not been reached: 0/1; -1 = unset (on) */
+    int  hud_exp;                       /* EXP chip on the HUD: 0/1; -1 = unset (off) */
+    int  character_page;                /* Tab character page: 0/1; -1 = unset (off) */
     int  speed;                         /* the game speed, FF33 1..10 as --speed (F9 digit = 10 - speed); -1 = unset (loader FF33 5, 84.5 ms) */
     char aspect[CONFIG_STR_MAX];        /* 4:3 / 1:1; "" = unset */
     int  music;                         /* F1 state; -1 = unset, 0 = off, 1 = on */
