@@ -3887,11 +3887,57 @@ static void split_out(App *a, const uint8_t *full, int w, int h, int have_bg, co
     else sb.ok = 0;
 }
 
+/* The ring coordinate, unwrapped, in source pixels.  (scroll_row & 63) * 8
+ * jumps by a full ring at the seam, and scroll_col does the same on MP21.
+ * The shortest step across that seam keeps factor and factor_y continuous. */
+static void cave_scroll_px(const Game *g, double *sx, double *sy)
+{
+    static int have_x, acc_x, prev_x, have_y, acc_y, prev_y;
+    static char name[16];
+    char cur[16];
+    const char *nm = (g->map && g->map->name[0]) ? g->map->name : "";
+    snprintf(cur, sizeof cur, "%s", nm);
+    if (strcmp(name, cur) != 0) {
+        have_x = have_y = 0;
+        memcpy(name, cur, sizeof name);
+    }
+    int col = g->scroll_col;
+    int row = g->scroll_row & 63;
+    int width = (g->map && g->map->width > 0) ? g->map->width : 1;
+    *sx = parallax_unwrap(&acc_x, &prev_x, &have_x, col, width) * 8.0;
+    *sy = parallax_unwrap(&acc_y, &prev_y, &have_y, row, 64) * 8.0;
+}
+
+/* 18x28, row-major, 1 where the cell render will leave blank.  The column is
+ * the one render.c draws (ring column 4 + E + screen column).  A sprite
+ * marker counts as the tile under it, so an enemy standing in an empty cell
+ * does not seal the hole. */
+static void cave_empty_mask(const Game *g, uint8_t cell[PARALLAX_CAVE_ROWS * PARALLAX_CAVE_COLS])
+{
+    int extra = ring_extra(g);
+    int rw = ring_w(g);
+    int n = ring_size(g);
+    if (n < 1) n = 1;
+    for (int sr = 0; sr < PARALLAX_CAVE_ROWS; sr++) {
+        for (int sc = 0; sc < PARALLAX_CAVE_COLS; sc++) {
+            int rp = game_win(g) + sr * rw + sc + 4 + extra;
+            rp %= n;
+            if (rp < 0) rp += n;
+            uint8_t v = g->bg_ring[rp];
+            if (v & 0x80) {
+                int i = v & 0x7F;
+                v = (i < g->nobj) ? g->under_sprite[i] : 0;
+            }
+            cell[sr * PARALLAX_CAVE_COLS + sc] = (uint8_t)(v == 0);
+        }
+    }
+}
+
 /* The visual camera, in source pixels.  so->w* is the integer remainder of the
  * display lerp; the pen is the fraction the cell blitter could not place. */
 static void parallax_arm_view(const uint8_t *fb, int kind, int scene, const char *cave,
                               const SmoothOfs *so, double scroll_x, double scroll_y,
-                              int rw, int rh)
+                              int rw, int rh, const uint8_t *cells, int cell_ox, int cell_oy)
 {
     double fx = 0, fy = 0;
     interp_pen(IPEN_WORLD, 0, &fx, &fy);
@@ -3900,7 +3946,8 @@ static void parallax_arm_view(const uint8_t *fb, int kind, int scene, const char
     double ts = smooth_now_ms() / 1000.0;
     if (kind == PARALLAX_CAVE)
         parallax_arm_cave(fb, FB_W, FB_H, cave, camx, camy, ts,
-                          PARALLAX_SRC_X, PARALLAX_SRC_Y, rw, rh);
+                          PARALLAX_SRC_X, PARALLAX_SRC_Y, rw, rh,
+                          cells, cell_ox, cell_oy);
     else
         parallax_arm(fb, FB_W, FB_H, kind, scene, camx, camy, ts,
                      PARALLAX_SRC_X, PARALLAX_SRC_Y, rw, rh);
@@ -3931,11 +3978,20 @@ static void cavern_draw(App *a, Game *g, const SmoothOfs *so)
     }
     int cave_ok = g->map && !g->status && !g->tear && !g->dsv_pic && !g->walk_in
                && !g->encounter_frames && !g->fade_card && !g->dissolve;
-    if (cave_ok)
-        parallax_arm_view(a->fb, PARALLAX_CAVE, 0, g->map->name, so,
-                          g->scroll_col * 8.0, (g->scroll_row & 63) * 8.0,
-                          PARALLAX_VIEW_W, PARALLAX_CAVE_H);
-    else
+    if (g->map) {
+        double sx, sy;
+        cave_scroll_px(g, &sx, &sy);   /* tracked even while a menu hides the layers */
+        if (cave_ok) {
+            uint8_t cells[PARALLAX_CAVE_ROWS * PARALLAX_CAVE_COLS];
+            cave_empty_mask(g, cells);
+            int ox = (so && so->active) ? so->wx : 0;
+            int oy = (so && so->active) ? so->wy : 0;
+            parallax_arm_view(a->fb, PARALLAX_CAVE, 0, g->map->name, so,
+                              sx, sy, PARALLAX_VIEW_W, PARALLAX_CAVE_H,
+                              cells, ox, oy);
+        } else
+            parallax_arm(NULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    } else
         parallax_arm(NULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     int vw, vh;
     if (rec) {
@@ -3977,7 +4033,8 @@ static void town_draw(App *a, Town *t, const SmoothOfs *so)
     int town_ok = t->map && !t->status && !t->shop && !t->dsv_pic && !t->dissolve;
     if (town_ok)
         parallax_arm_view(a->fb, PARALLAX_TOWN, t->map->index, NULL, so,
-                          t->scroll_col * 8.0, 0, PARALLAX_VIEW_W, parallax_town_rows());
+                          t->scroll_col * 8.0, 0, PARALLAX_VIEW_W, parallax_town_rows(),
+                          NULL, 0, 0);
     else
         parallax_arm(NULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     const int rec = a->split == SPLIT_SPRITES && plain && split_alloc();

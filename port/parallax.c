@@ -73,6 +73,7 @@ static void layer_init(ParallaxLayer *L)
     memset(L, 0, sizeof *L);
     L->alpha = 255;
     L->repeat_x = 1;
+    L->repeat_y = 0;
     L->author_scale = PARALLAX_AUTHOR_SCALE;
     L->blend = PARALLAX_BLEND_NORMAL;
 }
@@ -91,6 +92,8 @@ static void layer_key(ParallaxLayer *L, const char *key, const char *val)
     if (!strcmp(key, "factor_y")) { L->factor_y = strtod(val, NULL); return; }
     if (!strcmp(key, "y")) { L->y = atoi(val); return; }
     if (!strcmp(key, "repeat_x")) { int o = 1; if (parse_on(val, &o)) L->repeat_x = o; return; }
+    if (!strcmp(key, "repeat_y")) { int o = 0; if (parse_on(val, &o)) L->repeat_y = o; return; }
+    if (!strcmp(key, "name")) return;   /* art-pack label; not a drawing key */
     if (!strcmp(key, "autoscroll")) { L->autoscroll = strtod(val, NULL); return; }
     if (!strcmp(key, "alpha")) {
         /* A decimal is a fraction of full opacity (0.5 → 128, 1.0 → 255).
@@ -202,6 +205,26 @@ int parallax_wrap(int x, int w)
     return m;
 }
 
+int parallax_unwrap(int *acc, int *prev, int *have, int cell, int period)
+{
+    if (!acc || !prev || !have) return cell;
+    if (!*have) {
+        *have = 1;
+        *prev = cell;
+        *acc = cell;
+        return cell;
+    }
+    int d = cell - *prev;
+    if (period > 1) {
+        d %= period;
+        if (d < 0) d += period;
+        if (d > period / 2) d -= period;
+    }
+    *acc += d;
+    *prev = cell;
+    return *acc;
+}
+
 double parallax_camera(int prev_scene, int curr_scene, double prev_cam, double curr_cam, double alpha)
 {
     if (prev_scene != curr_scene) return curr_cam;
@@ -249,10 +272,13 @@ static struct {
 void parallax_set_enabled(int on) { enabled = on != 0; }
 int  parallax_enabled(void) { return enabled; }
 
+static void cave_mask_clear(void);
+
 void parallax_reset(void)
 {
     for (int i = 0; i < nsets; i++) parallax_set_free(&sets[i]);
     nsets = 0;
+    cave_mask_clear();
     memset(&arm, 0, sizeof arm);
 }
 
@@ -360,22 +386,13 @@ int parallax_scan(const char *root)
     return added;
 }
 
-static const ParallaxSet *pick(int kind, const char *id, const char *also)
-{
-    const ParallaxSet *s = id ? find_id(kind, id) : NULL;
-    if ((!s || s->n < 1) && also) s = find_id(kind, also);
-    if (!s || s->n < 1) s = find_id(kind, "default");
-    if (!s || s->n < 1) return NULL;
-    return s;
-}
-
 const ParallaxSet *parallax_for_town(int index)
 {
     if (!enabled) return NULL;
     char num[8];
     snprintf(num, sizeof num, "%d", index);
     /* index, then the file stem, then the place name, then default.
-     * pick() would stop at default before the stem was tried. */
+     * Stopping at default first would hide a stem or place folder. */
     const ParallaxSet *s = find_id(PARALLAX_TOWN, num);
     const ParallaxTown *t = parallax_town(index);
     if ((!s || s->n < 1) && t) s = find_id(PARALLAX_TOWN, t->stem);
@@ -384,16 +401,59 @@ const ParallaxSet *parallax_for_town(int index)
     return (s && s->n > 0) ? s : NULL;
 }
 
+/* "MP21" / "mp2d" -> "mp20", the cavern's first map.  A name that is already
+ * that map, or that is not MPnx, has no further root. */
+static int cave_root_id(const char *map, char *out, size_t n)
+{
+    if (!map || strlen(map) != 4) return 0;
+    if (tolower((unsigned char)map[0]) != 'm' || tolower((unsigned char)map[1]) != 'p') return 0;
+    if (tolower((unsigned char)map[3]) == '0') return 0;
+    snprintf(out, n, "mp%c0", (char)tolower((unsigned char)map[2]));
+    return 1;
+}
+
 const ParallaxSet *parallax_for_cave(const char *map_name)
 {
     if (!enabled || !map_name || !map_name[0]) return NULL;
-    return pick(PARALLAX_CAVE, map_name, NULL);
+    const ParallaxSet *s = find_id(PARALLAX_CAVE, map_name);
+    if (s && s->n > 0) return s;
+    char root[8];
+    if (cave_root_id(map_name, root, sizeof root)) {
+        s = find_id(PARALLAX_CAVE, root);
+        if (s && s->n > 0) return s;
+    }
+    s = find_id(PARALLAX_CAVE, "default");
+    return (s && s->n > 0) ? s : NULL;
+}
+
+/* Cavern empty-cell mask.  1 = ring value 0.  Copied so the caller's buffer
+ * can die before the composite.  cell_ox/oy shifts the cells by the smooth
+ * scroll, matching where render.c blitted them. */
+static uint8_t cave_cells[PARALLAX_CAVE_ROWS * PARALLAX_CAVE_COLS];
+static int cave_cells_on, cave_ox, cave_oy;
+static uint64_t cave_open[PARALLAX_CAVE_ROWS * PARALLAX_CAVE_COLS];
+
+static void cave_mask_clear(void)
+{
+    cave_cells_on = 0;
+    cave_ox = cave_oy = 0;
+}
+
+static void cave_mask_set(const uint8_t *cells, int ox, int oy)
+{
+    cave_mask_clear();
+    if (!cells) return;
+    memcpy(cave_cells, cells, sizeof cave_cells);
+    cave_ox = ox;
+    cave_oy = oy;
+    cave_cells_on = 1;
 }
 
 void parallax_arm(const uint8_t *indexed, int sw, int sh, int kind, int scene,
                   double cam_x, double cam_y, double time_s,
                   int rx, int ry, int rw, int rh)
 {
+    cave_mask_clear();
     memset(&arm, 0, sizeof arm);
     if (!enabled || !indexed || sw < 1 || sh < 1 || rw < 1 || rh < 1) return;
     const ParallaxSet *s = kind == PARALLAX_TOWN ? parallax_for_town(scene)
@@ -423,11 +483,13 @@ static const ParallaxSet *cave_armed;
 
 void parallax_arm_cave(const uint8_t *indexed, int sw, int sh, const char *map_name,
                        double cam_x, double cam_y, double time_s,
-                       int rx, int ry, int rw, int rh)
+                       int rx, int ry, int rw, int rh,
+                       const uint8_t *empty_cells, int cell_ox, int cell_oy)
 {
     cave_armed = parallax_for_cave(map_name);
     if (!cave_armed) { parallax_arm(NULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0); return; }
     parallax_arm(indexed, sw, sh, PARALLAX_CAVE, 0, cam_x, cam_y, time_s, rx, ry, rw, rh);
+    cave_mask_set(empty_cells, cell_ox, cell_oy);
 }
 
 static const ParallaxSet *armed_set(void)
@@ -441,6 +503,73 @@ static const ParallaxSet *armed_set(void)
 static uint8_t *comp_buf;
 static size_t comp_cap;
 
+static int src_is0(int x, int y)
+{
+    if (!arm.indexed || x < 0 || y < 0 || x >= arm.sw || y >= arm.sh) return 0;
+    return arm.indexed[(size_t)y * arm.sw + x] == 0;
+}
+
+/* Which pixels of each cave cell may open.  An empty cell (mask 1) opens
+ * every 0.  A rock cell opens only the 4-connected black component that
+ * touches an adjacent empty cell, so dither in the middle of the tile stays. */
+static void build_cave_open(void)
+{
+    if (!cave_cells_on) return;
+    for (int sr = 0; sr < PARALLAX_CAVE_ROWS; sr++) {
+        for (int sc = 0; sc < PARALLAX_CAVE_COLS; sc++) {
+            int i = sr * PARALLAX_CAVE_COLS + sc;
+            if (cave_cells[i]) { cave_open[i] = ~(uint64_t)0; continue; }
+            int x0 = arm.rx + sc * 8 + cave_ox;
+            int y0 = arm.ry + sr * 8 + cave_oy;
+            uint8_t blk[64], seen[64];
+            memset(seen, 0, sizeof seen);
+            for (int p = 0; p < 64; p++)
+                blk[p] = (uint8_t)src_is0(x0 + p % 8, y0 + p / 8);
+            int left  = sc > 0 && cave_cells[i - 1];
+            int right = sc + 1 < PARALLAX_CAVE_COLS && cave_cells[i + 1];
+            int up    = sr > 0 && cave_cells[i - PARALLAX_CAVE_COLS];
+            int down  = sr + 1 < PARALLAX_CAVE_ROWS && cave_cells[i + PARALLAX_CAVE_COLS];
+            int stack[64], n = 0;
+            for (int p = 0; p < 64; p++) {
+                if (!blk[p]) continue;
+                int r = p / 8, k = p % 8;
+                if ((k == 0 && left) || (k == 7 && right) || (r == 0 && up) || (r == 7 && down)) {
+                    seen[p] = 1;
+                    stack[n++] = p;
+                }
+            }
+            while (n > 0) {
+                int p = stack[--n];
+                int r = p / 8, k = p % 8;
+                static const int rd[4] = { -1, 1, 0, 0 };
+                static const int kd[4] = { 0, 0, -1, 1 };
+                for (int d = 0; d < 4; d++) {
+                    int rr = r + rd[d], kk = k + kd[d];
+                    if ((unsigned)rr > 7 || (unsigned)kk > 7) continue;
+                    int q = rr * 8 + kk;
+                    if (!blk[q] || seen[q]) continue;
+                    seen[q] = 1;
+                    stack[n++] = q;
+                }
+            }
+            uint64_t bits = 0;
+            for (int p = 0; p < 64; p++) if (seen[p]) bits |= (uint64_t)1 << p;
+            cave_open[i] = bits;
+        }
+    }
+}
+
+static int cave_mask_hole(int sx, int sy)
+{
+    int dx = sx - arm.rx - cave_ox;
+    int dy = sy - arm.ry - cave_oy;
+    if (dx < 0 || dy < 0) return 0;
+    int sc = dx / 8, sr = dy / 8;
+    if (sc >= PARALLAX_CAVE_COLS || sr >= PARALLAX_CAVE_ROWS) return 0;
+    int bit = (dy % 8) * 8 + (dx % 8);
+    return (int)((cave_open[sr * PARALLAX_CAVE_COLS + sc] >> bit) & 1);
+}
+
 static int hole_at(int sx, int sy)
 {
     if (sx < arm.rx || sy < arm.ry || sx >= arm.rx + arm.rw || sy >= arm.ry + arm.rh) return 0;
@@ -448,9 +577,13 @@ static int hole_at(int sx, int sy)
     /* 0 is the cleared backdrop (town) or an empty cavern cell.  Tagged
      * backdrop pixels (0x80 / 0xC0) are the same window if the indexed frame
      * was not cleared, so a layer still replaces them and not the near strips,
-     * which sit below y142. */
+     * which sit below y142.  With a cave mask, a 0 inside a rock tile is a
+     * hole only when it connects to an empty cell. */
     uint8_t p = arm.indexed[(size_t)sy * arm.sw + sx];
-    if (p == 0) return 1;
+    if (p == 0) {
+        if (arm.kind == PARALLAX_CAVE && cave_cells_on) return cave_mask_hole(sx, sy);
+        return 1;
+    }
     if (arm.kind == PARALLAX_TOWN && sy < 142 && ((p & 0xC0) == 0x80 || (p & 0xC0) == 0xC0)) return 1;
     return 0;
 }
@@ -482,7 +615,8 @@ static void sample_layer(ParallaxLayer *L, int present_scale, double time_s,
     int iy = (int)(gy < 0 ? gy - 0.999 : gy);
     if (L->repeat_x) ix = parallax_wrap(ix, L->w);
     else if (ix < 0 || ix >= L->w) return;
-    if (iy < 0 || iy >= L->h) return;
+    if (L->repeat_y) iy = parallax_wrap(iy, L->h);
+    else if (iy < 0 || iy >= L->h) return;
     const uint8_t *s = L->rgba + ((size_t)iy * L->w + ix) * 4;
     int a = s[3] * L->alpha / 255;
     px[0] = s[0]; px[1] = s[1]; px[2] = s[2]; px[3] = (uint8_t)a;
@@ -527,6 +661,7 @@ const uint8_t *parallax_composite(const uint8_t *rgb, int dw, int dh)
         comp_cap = n;
     }
     memcpy(comp_buf, rgb, n);
+    if (arm.kind == PARALLAX_CAVE && cave_cells_on) build_cave_open();
     int painted = 0;
     for (int oy = vy0; oy < vy1; oy++) {
         int sy = oy * arm.sh / dh;

@@ -1155,8 +1155,26 @@ void town_set_smooth(const SmoothOfs *ofs) { s_sm = ofs && ofs->active ? ofs : N
 static int s_bg_only;
 void town_set_bg_only(int on) { s_bg_only = on != 0; }
 
+static int cell_all_palette0(const Cell8 *c)
+{
+    for (int r = 0; r < 8; r++)
+        for (int k = 0; k < 8; k++)
+            if ((c->px[r][k] & 63) != 0) return 0;
+    return 1;
+}
+
+/* Underground towns paint the open cave below y 102 as palette black (0x40),
+ * not the navy parallax_punch_sky recognises.  The whole 8x8 cell has to be
+ * palette 0.  A per-pixel test opens the black dither in building walls. */
+static int underground_cave_cell(const Town *t, int row, const Cell8 *c)
+{
+    if (row < 3) return 0;                 /* y = 78 + row*8; row 3 starts at y 102 */
+    if (!parallax_hides_backdrop() || !t->map || !(t->map->town_flags & 1)) return 0;
+    return cell_all_palette0(c);
+}
+
 static void blit_cell8(uint8_t *fb, const Cell8 *c, const uint8_t sky[8][8],
-                       const TownBackdrop *bd, int x, int y)
+                       const TownBackdrop *bd, int x, int y, int hole)
 {
     for (int r = 0; r < 8; r++) {
         int yy = y + r;
@@ -1165,13 +1183,14 @@ static void blit_cell8(uint8_t *fb, const Cell8 *c, const uint8_t sky[8][8],
             int xx = x + k;
             if (xx < 48 || xx >= 48 + 224) continue;
             uint8_t v;
-            if (sky && sky[r][k])
+            if (hole) v = 0;
+            else if (sky && sky[r][k])
                 v = parallax_hides_backdrop() ? 0
                   : (bd && bd->loaded) ? bd->back[yy * FB_W + xx] : SKY_IDX;
             else v = c->px[r][k];
             /* Navy (0,0,125) baked into a tile, including rows below the sky
              * mask, is the same sky.  A sprite drawn later overwrites it. */
-            if (parallax_hides_backdrop() && parallax_punch_sky(v)) v = 0;
+            if (!hole && parallax_hides_backdrop() && parallax_punch_sky(v)) v = 0;
             fb[yy * FB_W + xx] = v;
         }
     }
@@ -1345,7 +1364,8 @@ void town_render(uint8_t *fb, const Town *t)
             if (!t->tiles->present[v]) continue;
             int tx = 48 + c * 8 + wx, ty = TOWN_Y + r * 8;
             const uint8_t (*sky)[8] = r < 3 ? t->tiles->sky[v] : NULL;
-            blit_cell8(fb, &t->tiles->cell[v], sky, bd, tx, ty);
+            int hole = underground_cave_cell(t, r, &t->tiles->cell[v]);
+            blit_cell8(fb, &t->tiles->cell[v], sky, bd, tx, ty, hole);
             {
                 uint8_t on[8][8];
                 for (int rr = 0; rr < 8; rr++)
