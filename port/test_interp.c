@@ -12,6 +12,7 @@
 #include <string.h>
 #include "interp.h"
 #include "config.h"
+#include "speed.h"
 #include "hd.h"
 #include "map.h"
 #include "gfx.h"
@@ -315,6 +316,53 @@ static void t_hd(void)
     hd_reset();
 }
 
+/* The loader's clock, not the display's.  PIT divisor 0x13B1 is 236.7 Hz and a
+ * step waits 4*FF33 of those ticks (fight.bin 7179).  FF33 5 is 20 ticks,
+ * 11.83 Hz.  14.79 Hz is 16 ticks, FF33 4, which a window used to start at. */
+static void t_rate(void)
+{
+    printf("wall clock      ");
+    ck(SPEED_DEFAULT == 5 && SPEED_PLAYER_DEFAULT == SPEED_DEFAULT,
+       "the window default is the loader's FF33 5");
+    double def = SPEED_FRAME_MS(SPEED_DEFAULT);
+    double expect = 1000.0 / def;
+    ck(def > 84.4 && def < 84.6, "FF33 5 is 84.5 ms (20 ticks of 236.7 Hz)");
+    ck(expect > 11.80 && expect < 11.87, "that is ~11.83 Hz, not 14.79 (got %.3f)", expect);
+    ck(fabs(1000.0 / SPEED_FRAME_MS(4) - 236.7 / 16.0) < 0.02,
+       "FF33 4 is the 16-tick rate the log was printing (%.3f Hz)", 1000.0 / SPEED_FRAME_MS(4));
+
+    static const uint8_t script[] = { 1, 0, 2, 8 };
+    /* original (one picture per step), vsync modelled at 60 Hz, a locked 60, and 144 */
+    const double present_ms[4] = { 0, 1000.0 / 60.0, 1000.0 / 60.0, 1000.0 / 144.0 };
+    uint32_t steps0 = 0;
+    double hz0 = 0;
+    for (int i = 0; i < 4; i++) {
+        PaceResult r;
+        pace_run(10.0, def, present_ms[i], present_ms[i] > 0, script, 4, &r);
+        if (i == 0) { steps0 = r.logic_steps; hz0 = r.logic_hz; }
+        ck(r.logic_steps == steps0, "display mode %d takes the same steps as original (%u vs %u)",
+           i, r.logic_steps, steps0);
+        ck(fabs(r.logic_hz - hz0) < 1e-6, "display mode %d stays on the logic clock", i);
+    }
+    ck(fabs(hz0 - expect) < 0.05, "10 s of steps measures the original rate (got %.3f, want %.3f)", hz0, expect);
+
+    for (int sp = 1; sp <= 10; sp++) {
+        double ms = SPEED_FRAME_MS(sp);
+        double want = 1000.0 / ms;
+        /* (steps-1)/window is the rate of the gaps, so it sits within one step of 1000/ms. */
+        const double window = 20.0;
+        PaceResult mode[4];
+        for (int i = 0; i < 4; i++)
+            pace_run(window, ms, present_ms[i], present_ms[i] > 0, script, 4, &mode[i]);
+        int same = mode[0].logic_steps == mode[1].logic_steps
+                && mode[1].logic_steps == mode[2].logic_steps
+                && mode[2].logic_steps == mode[3].logic_steps;
+        ck(same, "speed %d: original, vsync, 60 and 144 take the same steps", sp);
+        ck(fabs(mode[0].logic_hz - want) < 1.0 / window + 0.001,
+           "speed %d logic is its own 4*FF33 period (%.3f Hz, want %.3f)", sp, mode[0].logic_hz, want);
+    }
+}
+
 int main(void)
 {
     t_alpha();  printf("ok\n");
@@ -322,6 +370,7 @@ int main(void)
     t_split();  printf("ok\n");
     t_offsets(); printf("ok\n");
     t_pace();   printf("ok\n");
+    t_rate();   printf("ok\n");
     t_config(); printf("ok\n");
     t_hd();     printf("ok\n");
     printf("%d checks, %d failures\n", checks, failures);
