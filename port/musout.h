@@ -20,6 +20,13 @@ void    musout_all_off(void *o);
 /* One mono sample in about -1..1. Native output returns 0 (the OS synth
  * plays on its own device). */
 float   musout_sample(MusOut *o);
+/* Fill `n` mono samples in one synth call. A native MIDI port writes silence
+ * (the OS synth plays elsewhere). */
+void    musout_render(MusOut *o, float *dst, int n);
+/* How many times the software synth has rendered a block since it was opened. */
+int     musout_render_calls(const MusOut *o);
+/* Write the one-preset square-wave SoundFont used by the tests. 0 on success. */
+int     mus_write_test_sf2(const char *path);
 /* Windows MIDI mapper master volume.  Software output ignores this and uses
  * the sample the mixer scales itself. */
 void    musout_set_gain(MusOut *o, float gain);

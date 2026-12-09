@@ -38,6 +38,8 @@ int  audio_dump_open(const char *path);
 void audio_dump_close(void);
 /* Advance the drivers by `ms` of audio; only does anything while dumping. */
 void audio_advance_ms(double ms);
+/* The same clock, for an exact sample count. Dumping only. */
+void audio_render(int samples);
 /* host fast-forward (#130): run the INT 8 clock `mult` times faster (1 = normal) -- tempo up, pitch unchanged.
  * Thread-safe (the audio callback reads it); takes effect from the next callback chunk or audio_advance_ms. */
 void audio_set_turbo(int mult);
@@ -119,5 +121,10 @@ double audio_int8_hz(void);
 void audio_chip_tap(void (*fn)(void *u, int tick, uint8_t byte), void *u);
 void audio_run_ticks(int n);
 int  audio_int8_count(void);
+/* Test hooks for the MIDI mixer. play_mt starts blob A on the live player
+ * (the caller keeps the bytes). synth_calls is how many SoundFont blocks
+ * were rendered since the last init. */
+int  audio_test_play_mt(const uint8_t *blob, size_t len);
+int  audio_test_synth_calls(void);
 
 #endif

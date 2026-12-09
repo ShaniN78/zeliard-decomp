@@ -32,6 +32,7 @@ struct MusOut {
     tsf *font;
     int rate;
     int native;
+    int renders;
 #ifdef _WIN32
     HMIDIOUT hout;
     int hout_open;
@@ -76,6 +77,11 @@ MusOut *musout_open(int native_only, const char *sf2_path, int rate)
     o->font = tsf_load_filename(sf2_path);
     if (!o->font) { free(o); return NULL; }
     tsf_set_output(o->font, TSF_MONO, o->rate, 0);
+    /* GeneralUser-style banks spawn several layers per note and leave them
+     * releasing. Without a ceiling the voice list grows until the callback
+     * cannot finish a buffer. 64 is enough for the nine-part scores; the
+     * quietest releasing voice is stolen past that. */
+    tsf_set_max_voices(o->font, 64);
     prime(o);
     return o;
 }
@@ -146,12 +152,24 @@ void musout_set_gain(MusOut *o, float gain)
 float musout_sample(MusOut *o)
 {
     float s = 0;
-    if (!o || !o->font) return 0;
-    tsf_render_float(o->font, &s, 1, 0);
-    if (s > 1.f) s = 1.f;
-    if (s < -1.f) s = -1.f;
+    musout_render(o, &s, 1);
     return s;
 }
+
+void musout_render(MusOut *o, float *dst, int n)
+{
+    int i;
+    if (!dst || n <= 0) return;
+    if (!o || !o->font) { memset(dst, 0, (size_t)n * sizeof(float)); return; }
+    o->renders++;
+    tsf_render_float(o->font, dst, n, 0);
+    for (i = 0; i < n; i++) {
+        if (dst[i] > 1.f) dst[i] = 1.f;
+        else if (dst[i] < -1.f) dst[i] = -1.f;
+    }
+}
+
+int musout_render_calls(const MusOut *o) { return o ? o->renders : 0; }
 
 /* ---------------------------------------------------------------- ogg */
 struct OggLoop {
@@ -323,6 +341,19 @@ static uint8_t *build_sf2(size_t *out_n)
     bclose(&b, riff);
     *out_n = b.n;
     return b.d;
+}
+
+int mus_write_test_sf2(const char *path)
+{
+    size_t n = 0;
+    uint8_t *sf = build_sf2(&n);
+    FILE *f;
+    if (!sf || !path) { free(sf); return -1; }
+    f = fopen(path, "wb");
+    if (!f || fwrite(sf, 1, n, f) != n) { if (f) fclose(f); free(sf); return -1; }
+    fclose(f);
+    free(sf);
+    return 0;
 }
 
 int mus_selftest(float *rms)

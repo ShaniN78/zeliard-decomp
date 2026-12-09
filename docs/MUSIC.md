@@ -458,7 +458,11 @@ part is the drum-kit slot).
 and the same tempo accumulator as `port/msd.c`. Note numbers, gates, program
 changes, volume, pan and pitch bend become MIDI messages. `E0` is stored
 inverted, as in §5. The messages go to TinySoundFont (a `.sf2` the player
-supplies) or, on Windows, to `midiOutShortMsg`. `music=opl` keeps blob B on
+supplies) or, on Windows, to `midiOutShortMsg`. The SoundFont is rendered
+once per run of samples that share a music state (between INT 8 ticks), not
+once per sample, and the voice list is capped at 64 so a dense General MIDI
+bank cannot overrun the audio callback. The mix into the chip's sound effects
+is soft-clipped so a loud chord does not square off. `music=opl` keeps blob B on
 the original chip. Scores with no usable blob A are translated from blob B
 through `gm_program_for_opl`. `hd/music/<name>.mid` and `.ogg` replace the
 sound only; the score still advances so `FF21` and the fade stay in time.

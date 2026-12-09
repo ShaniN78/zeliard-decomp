@@ -560,32 +560,69 @@ static float music_gain(void)
     if (off || stopped) return 0;
     return (255 - level) / 255.f;
 }
-static float music_sample(void)
+/* Linear up to 0.6, then a soft knee. A hard clamp on a GeneralUser chord
+ * plus an OPL effect turns the waveform into a square and the ear hears it
+ * as a smear, not as a louder note. */
+static float soft_clip(float v)
 {
-    float m, g;
-    if (A.meng == MUS_OPL) return 0;
-    g = music_gain();
-    if (A.ogg) m = ogg_sample(A.ogg, A.rate);
-    else if (A.msong) {
-        midi_song_sample(A.msong, A.rate, musout_midi, A.out, musout_all_off, A.out);
-        m = musout_sample(A.out);
-    } else m = musout_sample(A.out);
-    return m * g;
+    float a = fabsf(v);
+    float s;
+    if (a <= 0.6f) return v;
+    s = 0.6f + 0.4f * tanhf((a - 0.6f) / 0.4f);
+    return copysignf(s, v);
+}
+/* `n` samples that share one music state: the INT 8 ticks for the block were
+ * already applied, so the SoundFont renders once instead of once per sample.
+ * Per-sample rendering of a multi-layer GM bank cannot finish a 1024-sample
+ * callback, and the repeated buffer is the "dishwasher" warble. */
+static void mix_block(float *out, int n)
+{
+    static float mus[4096];
+    int i;
+    if (n > 4096) n = 4096;
+    for (i = 0; i < n; i++) {
+        double v = A.backend == AUDIO_ADLIB ? opl2_sample(&A.opl)
+                 : A.backend == AUDIO_TANDY ? sn76496_sample(&A.sn) : speaker_sample();
+        out[i] = (float)v;
+    }
+    if (A.meng != MUS_OPL) {
+        float g = music_gain() * 0.7f;
+        if (A.ogg) {
+            for (i = 0; i < n; i++) mus[i] = ogg_sample(A.ogg, A.rate) * g;
+        } else {
+            if (A.msong)
+                for (i = 0; i < n; i++)
+                    midi_song_sample(A.msong, A.rate, musout_midi, A.out, musout_all_off, A.out);
+            musout_render(A.out, mus, n);
+            for (i = 0; i < n; i++) mus[i] *= g;
+        }
+        for (i = 0; i < n; i++) out[i] += mus[i];
+    }
+    for (i = 0; i < n; i++) {
+        float v = out[i];
+        float y = v - (float)A.dc_x1 + 0.9993f * (float)A.dc_y1;
+        A.dc_x1 = v; A.dc_y1 = y;
+        out[i] = soft_clip(y);
+    }
 }
 static void render(float *out, int n)
 {
-    const double tick_step = INT8_HZ * ff_get() / A.rate;  /* one read per chunk: the rate never changes mid-chunk */
-    for (int i = 0; i < n; i++) {
+    /* one read per chunk: the rate never changes mid-chunk */
+    const double tick_step = INT8_HZ * ff_get() / (double)A.rate;
+    int i = 0;
+    while (i < n) {
+        int run = 1;
+        /* Same order as the old per-sample loop: advance the clock, run every
+         * INT 8 that falls on this sample, then hold that music state for the
+         * following samples that do not cross another tick. */
         A.tick_acc += tick_step;
         while (A.tick_acc >= 1.0) { A.tick_acc -= 1.0; int8_tick(); }
-        double v = A.backend == AUDIO_ADLIB ? opl2_sample(&A.opl)
-                 : A.backend == AUDIO_TANDY ? sn76496_sample(&A.sn) : speaker_sample();
-        if (A.meng != MUS_OPL) v += music_sample() * 0.7;
-        double y = v - A.dc_x1 + 0.9993 * A.dc_y1;
-        A.dc_x1 = v; A.dc_y1 = y; v = y;
-        if (v > 1.0) v = 1.0;
-        if (v < -1.0) v = -1.0;
-        out[i] = (float)v;
+        while (i + run < n && run < 4096 && A.tick_acc + tick_step < 1.0) {
+            A.tick_acc += tick_step;
+            run++;
+        }
+        mix_block(out + i, run);
+        i += run;
     }
 }
 
@@ -611,7 +648,9 @@ static char pref_sf[1024], pref_map[1024], pref_dir[12][512];
 void audio_set_music(int engine, const char *sf, const char *map, const char *const *dirs, int ndirs)
 {
     pref_engine = engine;
-    pref_announce = 1;
+    /* A reset back to automatic, with nothing named, stays quiet so a test
+     * can put the OPL default back without a line on every later init. */
+    pref_announce = (engine != MUS_AUTO || (sf && sf[0]) || ndirs > 0);
     pref_sf[0] = pref_map[0] = 0;
     if (sf) snprintf(pref_sf, sizeof pref_sf, "%s", sf);
     if (map) snprintf(pref_map, sizeof pref_map, "%s", map);
@@ -798,12 +837,11 @@ void audio_dump_close(void)
     A.wav = NULL;
 }
 
-void audio_advance_ms(double ms)
+void audio_render(int n)
 {
-    if (!A.wav) return;
-    int n = (int)(ms * A.rate / 1000.0 + 0.5);
     static float buf[2048];
     static int16_t pcm[2048];
+    if (!A.wav || n <= 0) return;
     while (n > 0) {
         int k = n > 2048 ? 2048 : n;
         render(buf, k);
@@ -812,6 +850,11 @@ void audio_advance_ms(double ms)
         A.wav_frames += k;
         n -= k;
     }
+}
+void audio_advance_ms(double ms)
+{
+    if (!A.wav) return;
+    audio_render((int)(ms * A.rate / 1000.0 + 0.5));
 }
 
 /* ------------------------------------------------------------- control */
@@ -1247,3 +1290,20 @@ void audio_run_ticks(int n)
 }
 
 int audio_int8_count(void) { return A.int8_count; }
+
+int audio_test_play_mt(const uint8_t *blob, size_t len)
+{
+    if (!A.on || A.meng == MUS_OPL || !blob) return -1;
+    audio_lock();
+    if (A.out) musout_all_off(A.out);
+    mt_init(&A.mt);
+    A.mt.midi = musout_midi;
+    A.mt.midi_u = A.out;
+    if (mt_start(&A.mt, blob, len, &A.gm, "test") != 0) { audio_unlock(); return -1; }
+    A.mt_on = 1;
+    A.msd_midi = 0;
+    audio_unlock();
+    return 0;
+}
+
+int audio_test_synth_calls(void) { return musout_render_calls(A.out); }
