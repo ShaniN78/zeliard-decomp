@@ -54,8 +54,8 @@ cd port
 make                 # port/zeliard (SDL2 if pkg-config/sdl2-config finds it, else headless) + 17 test binaries
 make test            # physics (241) + combat/AI (260) + town (174) + boss (642) + shop (205)
                      #   + status (93) + playthrough (207) + audio (426) + cutscene (52)
-                     #   + video (221) + config (384) + sync (144) + mapview (113) + smooth (255)
-                     #   + legend (149) + prompt (62) = 3628 assertions.  Needs no game files:
+                     #   + video (237) + config (384) + sync (144) + mapview (113) + smooth (255)
+                     #   + legend (149) + prompt (62) = 3644 assertions.  Needs no game files:
                      #   every binary skips its data half when zeliard/ is not there.
 make verify          # 235 headless renders diffed against the DOSBox captures in docs/screenshots/,
                      #   plus the gd decoders vs tools/grp2png.py over all 31 intro/ending resources
