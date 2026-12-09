@@ -282,24 +282,196 @@ static void make_parents(const char *path)
     }
 }
 
-int config_save(const Config *c)
+static int write_atomic(const char *path, const char *text, size_t n)
 {
-    char text[8192];
-    config_render(c, text, sizeof text);
-    make_parents(c->path);
-
     char tmp[CONFIG_PATH_MAX + 8];
-    snprintf(tmp, sizeof tmp, "%s.tmp", c->path);
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
     FILE *f = fopen(tmp, "wb");
     if (!f) return -1;
-    size_t n = strlen(text);
     if (fwrite(text, 1, n, f) != n) { fclose(f); remove(tmp); return -1; }
     if (fclose(f) != 0) { remove(tmp); return -1; }
 #ifdef _WIN32
-    remove(c->path);                            /* Windows rename won't replace */
+    remove(path);                               /* Windows rename won't replace */
 #endif
-    if (rename(tmp, c->path) != 0) { remove(tmp); return -1; }
+    if (rename(tmp, path) != 0) { remove(tmp); return -1; }
     return 0;
+}
+
+#define WANT_MAX 160
+typedef struct { char key[96]; char val[CONFIG_PATH_MAX]; int seen; } Want;
+
+static int collect_wants(const char *text, Want *w, int max)
+{
+    int n = 0;
+    const char *p = text;
+    while (*p && n < max) {
+        const char *eol = strchr(p, '\n');
+        size_t raw = eol ? (size_t)(eol - p) : strlen(p);
+        char line[CONFIG_PATH_MAX + 128];
+        size_t len = raw < sizeof line ? raw : sizeof line - 1;
+        memcpy(line, p, len);
+        line[len] = 0;
+        if (len && line[len - 1] == '\r') line[--len] = 0;
+        p = eol ? eol + 1 : p + raw;
+        char *s = trim(line);
+        if (!*s || *s == '#' || *s == ';') continue;
+        char *eq = strchr(s, '=');
+        if (!eq) continue;
+        *eq = 0;
+        char *key = trim(s);
+        char *val = trim(eq + 1);
+        if (!*key || strlen(key) >= sizeof w->key || strlen(val) >= sizeof w->val) continue;
+        copy_str(w[n].key, sizeof w[n].key, key);
+        copy_str(w[n].val, sizeof w[n].val, val);
+        w[n].seen = 0;
+        n++;
+    }
+    return n;
+}
+
+/* 1 when `file_val` and `want_val` set the same field.  `off` and `0` match. */
+static int same_value(const char *key, const char *file_val, const char *want_val)
+{
+    Config a, b;
+    config_init(&a);
+    config_init(&b);
+    if (!config_set(&a, key, file_val) || !config_set(&b, key, want_val)) return 0;
+    return memcmp(&a, &b, sizeof a) == 0;
+}
+
+static int find_want(Want *w, int n, const char *key)
+{
+    for (int i = 0; i < n; i++) if (!strcmp(w[i].key, key)) return i;
+    return -1;
+}
+
+/* Live `key = value` line.  *v0..*v1 is the value inside `line` (not a copy). */
+static int line_assign(char *line, char *key, size_t kn, char **v0, char **v1)
+{
+    char *s = line;
+    while (*s == ' ' || *s == '\t') s++;
+    if (!*s || *s == '#' || *s == ';') return 0;
+    char *eq = strchr(s, '=');
+    if (!eq) return 0;
+    char *ke = eq;
+    while (ke > s && (ke[-1] == ' ' || ke[-1] == '\t')) ke--;
+    size_t kl = (size_t)(ke - s);
+    if (!kl || kl >= kn) return 0;
+    memcpy(key, s, kl);
+    key[kl] = 0;
+    char *vs = eq + 1;
+    while (*vs == ' ' || *vs == '\t') vs++;
+    char *ve = vs + strlen(vs);
+    while (ve > vs && (ve[-1] == ' ' || ve[-1] == '\t' || ve[-1] == '\r')) ve--;
+    for (char *p = vs; p < ve; p++) {
+        if ((p == vs || p[-1] == ' ' || p[-1] == '\t') && (*p == '#' || *p == ';')) {
+            ve = p;
+            while (ve > vs && (ve[-1] == ' ' || ve[-1] == '\t')) ve--;
+            break;
+        }
+    }
+    *v0 = vs;
+    *v1 = ve;
+    return 1;
+}
+
+/* Keep the existing text.  Rewrite a value only when it no longer matches
+ * what the game would save, and append a key only when the file never had it. */
+static char *merge_ini(const char *old, size_t old_n, const char *rendered, size_t *out_n)
+{
+    Want *wants = (Want *)calloc(WANT_MAX, sizeof *wants);
+    if (!wants) return NULL;
+    int nw = collect_wants(rendered, wants, WANT_MAX);
+    int crlf = 0;
+    for (size_t i = 0; i + 1 < old_n; i++) if (old[i] == '\r' && old[i + 1] == '\n') { crlf = 1; break; }
+    size_t cap = old_n + (size_t)nw * (CONFIG_PATH_MAX + 8) + 64;
+    char *out = (char *)malloc(cap);
+    if (!out) { free(wants); return NULL; }
+    size_t o = 0;
+    const char *p = old;
+    const char *end = old + old_n;
+    while (p < end) {
+        const char *eol = memchr(p, '\n', (size_t)(end - p));
+        size_t raw = eol ? (size_t)(eol - p) : (size_t)(end - p);
+        int has_nl = eol != NULL;
+        char line[CONFIG_PATH_MAX + CONFIG_STR_MAX + 64];
+        int too_long = raw >= sizeof line;
+        char key[96];
+        char *v0 = NULL, *v1 = NULL;
+        int wi = -1;
+        if (!too_long) {
+            memcpy(line, p, raw);
+            line[raw] = 0;
+            if (line_assign(line, key, sizeof key, &v0, &v1)) wi = find_want(wants, nw, key);
+        }
+        if (wi >= 0) {
+            wants[wi].seen = 1;
+            char cur[CONFIG_PATH_MAX];
+            size_t vl = (size_t)(v1 - v0);
+            if (vl >= sizeof cur) vl = sizeof cur - 1;
+            memcpy(cur, v0, vl);
+            cur[vl] = 0;
+            size_t pre = (size_t)(v0 - line);
+            size_t post = strlen(v1);
+            size_t nl = strlen(wants[wi].val);
+            if (!same_value(key, cur, wants[wi].val) && o + pre + nl + post + 2 < cap) {
+                /* splice the new value over the old token; the rest of the line stays */
+                memcpy(out + o, line, pre); o += pre;
+                memcpy(out + o, wants[wi].val, nl); o += nl;
+                memcpy(out + o, v1, post); o += post;
+            } else if (o + raw < cap) {
+                memcpy(out + o, p, raw); o += raw;
+            }
+        } else if (o + raw < cap) {
+            memcpy(out + o, p, raw); o += raw;
+        }
+        if (has_nl && o + 1 < cap) out[o++] = '\n';
+        p = eol ? eol + 1 : end;
+    }
+    for (int i = 0; i < nw; i++) {
+        if (wants[i].seen) continue;
+        size_t kl = strlen(wants[i].key), vl = strlen(wants[i].val);
+        if (o && out[o - 1] != '\n' && o + 2 < cap) {
+            if (crlf && o + 1 < cap) out[o++] = '\r';
+            out[o++] = '\n';
+        }
+        if (o + kl + 1 + vl + 2 >= cap) break;
+        memcpy(out + o, wants[i].key, kl); o += kl;
+        out[o++] = '=';
+        memcpy(out + o, wants[i].val, vl); o += vl;
+        if (crlf) out[o++] = '\r';
+        out[o++] = '\n';
+    }
+    out[o] = 0;
+    *out_n = o;
+    free(wants);
+    return out;
+}
+
+int config_save(const Config *c)
+{
+    char rendered[16384];
+    config_render(c, rendered, sizeof rendered);
+    make_parents(c->path);
+
+    FILE *in = fopen(c->path, "rb");
+    if (!in) return write_atomic(c->path, rendered, strlen(rendered));
+    if (fseek(in, 0, SEEK_END) != 0) { fclose(in); return -1; }
+    long sz = ftell(in);
+    if (sz < 0 || sz > 1024 * 1024) { fclose(in); return -1; }
+    if (fseek(in, 0, SEEK_SET) != 0) { fclose(in); return -1; }
+    char *old = (char *)malloc((size_t)sz + 1);
+    if (!old) { fclose(in); return -1; }
+    size_t n = fread(old, 1, (size_t)sz, in);
+    fclose(in);
+    old[n] = 0;
+    size_t out_n = 0;
+    char *merged = merge_ini(old, n, rendered, &out_n);
+    free(old);
+    if (!merged) return -1;
+    int rc = write_atomic(c->path, merged, out_n);
+    free(merged);
+    return rc;
 }
 
 int config_ini_beside(char *out, size_t n, const char *exe_dir)

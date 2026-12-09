@@ -111,7 +111,10 @@ void config_render(const Config *c, char *out, size_t n);
 int  config_load(Config *c, const char *path);
 
 /* Write `c` to c->path atomically: a sibling `.tmp` file, then rename.  Creates
- * the parent directory if needed.  Returns 0 on success. */
+ * the parent directory if needed.  An existing file is edited in place: every
+ * comment, blank line, section and unknown key stays, and only a key whose
+ * value actually changed is rewritten on that same line.  A key the game is
+ * setting for the first time is appended.  Returns 0 on success. */
 int  config_save(const Config *c);
 
 /* The no-SDL fallback path: $XDG_CONFIG_HOME/zeliard/zeliard.ini, else
