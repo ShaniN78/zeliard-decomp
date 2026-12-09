@@ -174,6 +174,89 @@ that larger grid.
 Headless screenshots honour `--upscale` and `--hd`. `make verify` does not set
 either, and the indexed framebuffer it diffs is not filtered.
 
+## Parallax backgrounds
+
+`parallax=on` (the default when the key is absent) draws layers from the HD
+folder behind the town panorama and, in a cavern, through empty cells. `off`
+keeps the original picture. No folder means nothing changes. The simulation
+is not involved: `--frame-selftest` prints a `parallax-on` line with the same
+logic hash as `vsync`.
+
+```
+hd/parallax/town/<id>/layers.ini
+hd/parallax/cave/<id>/layers.ini
+```
+
+`<id>` is the map index (`0`..`9`), the file stem (`mrmp`), the place name
+(`muralla`), or `default`. A specific folder wins over `default`. Do not use
+the shop-table id: Felishika's Castle and Muralla Town are both shop id 1.
+Cavern folders use the system-map name (`mp10`, any case). An example is
+`docs/parallax/town/default/layers.ini`.
+
+Layers are listed back to front, one `[layer]` each.
+
+| key | meaning |
+|---|---|
+| `file` | PNG next to the ini. Any width. Drawn at `scale` source-pixels (default 4), so a 4× playfield is 896 px wide |
+| `factor` | horizontal scroll relative to the ground. `0` is a fixed sky, `0.5` matches the old far strip (4 px per step), `1` moves with the ground |
+| `factor_y` | the same for vertical camera movement. Towns do not scroll vertically |
+| `y` | output-pixel offset of this layer inside the window |
+| `repeat_x` | `on` (default) tiles the PNG horizontally |
+| `autoscroll` | output pixels per second, added on top of the scroll. Wall-clock only |
+| `alpha` | `0`..`255`, or `0`..`1` |
+| `blend` | `normal` (default) or `add` |
+| `scale` | PNG pixels per source pixel. Default 4 |
+
+The picture is painted at the present scale, which is the HD composite scale
+times any integer upscaler. A 4× PNG lines up at HD scale 4. With no HD pack,
+`upscale=scale2x` (or `hq2x`, `xbr2`, …) still draws the layers, sampling the
+4× PNG at two PNG pixels per output pixel so the world scale stays put. At 1×
+with neither, the same sampling runs on the 320×200 frame.
+
+When a town set exists, the original panorama and the far strip are not drawn.
+The near strips at y142 and y150, and the town tiles, stay on top. Sky holes
+in the top three tile rows show the layers. A cavern set is drawn only where
+the cell is 0. The wide cavern view is left on the original picture.
+
+### Backdrop rectangle
+
+Every town uses one window. Outdoor towns (`ympd`: castle, Muralla, Bosque,
+Llama, Esco) fill it with a single panorama. Underground towns (`ckpd`:
+Satono, Helada, Tumba, Dorado, Pureza) used the top 16 source rows as the far
+strip and the next 72 as the ceiling; a replacement covers both.
+
+| | source pixels | 4× output pixels |
+|---|---|---|
+| origin | (48, 14) | (192, 56) |
+| town backdrop | 224 × 88 | 896 × 352 |
+| underground split | 224 × 16 far, then 224 × 72 ceiling | 896 × 64, then 896 × 288 |
+| near strips, not replaced | y142..157, 224 × 16 | y568..631, 896 × 64 |
+| cavern playfield (cell 0) | (48, 14), 224 × 144 | (192, 56), 896 × 576 |
+
+`scroll_col` runs from 0 to `width - 36`. The ground moves 8 source pixels per
+column, so a factor-1 layer travels `(width - 36) × 8` source pixels. To avoid
+a visible repeat, make it at least `224 + that` source pixels wide (×4 for a
+4× PNG). Factor 0 only needs the 224-wide window.
+
+| index | stem | folder name | title | backdrop | width | max scroll | factor-1 travel | 4× layer if it must not repeat |
+|---|---|---|---|---|---|---|---|---|
+| 0 | cmap | castle | Felishika's Castle | outdoor | 114 | 78 col | 624 px | 3392 px |
+| 1 | mrmp | muralla | Muralla Town | outdoor | 215 | 179 col | 1432 px | 6624 px |
+| 2 | stmp | satono | Satono Town | underground | 215 | 179 col | 1432 px | 6624 px |
+| 3 | bsmp | bosque | Bosque | outdoor | 152 | 116 col | 928 px | 4608 px |
+| 4 | hlmp | helada | Helada Town | underground | 227 | 191 col | 1528 px | 7008 px |
+| 5 | tmmp | tumba | Tumba Town | underground | 270 | 234 col | 1872 px | 8384 px |
+| 6 | drmp | dorado | Dorado Town | underground | 215 | 179 col | 1432 px | 6624 px |
+| 7 | llmp | llama | Llama Town | outdoor | 280 | 244 col | 1952 px | 8704 px |
+| 8 | prmp | pureza | Pureza Town | underground | 320 | 284 col | 2272 px | 9984 px |
+| 9 | esmp | esco | Esco | outdoor | 215 | 179 col | 1432 px | 6624 px |
+
+The 4× width is `(224 + travel) × 4`. A repeating cloud (`repeat_x=on`,
+`factor` near 0) can be much shorter. Cavern maps are wider than the 224-wide
+window and the map is a 64-row cylinder (512 source pixels tall), so a
+factor-1 cavern layer wraps on that period unless it is long enough for the
+particular map.
+
 ## Gameplay config
 
 `zeliard.ini` is the port's existing settings file
@@ -199,6 +282,7 @@ refills the ice-slide timer.
 | `upscale` | see above |
 | `frame_rate` | `original`, `vsync` (the windowed default), or a number 15..360. Logic stays on the original clock. See Video mode |
 | `interpolate` | `on` (default) lerps between logic steps. `off` shows each step whole. `frame_rate=original` ignores it |
+| `parallax` | `on` (default) draws `hd/parallax` layers. `off` keeps the original backdrop. See Parallax backgrounds |
 | `hd`, `mods` | folders of replacement PNGs |
 | `dir` | game folder, remembered from `--dir` |
 | `filter`, `scale`, `fullscreen`, `aspect`, `video` | the port's existing video keys |

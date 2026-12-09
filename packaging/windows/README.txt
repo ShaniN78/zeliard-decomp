@@ -41,6 +41,9 @@ frame_rate=original draws one picture per logic step, as the port used to.
                     picture per logic step
   interpolate=on    on slides sprites between logic steps; off shows each
                     step whole.  Ignored when frame_rate=original
+  parallax=on       on (the default) draws hd\parallax layers behind the town
+                    and through empty cavern cells.  off keeps the original
+                    backdrop.  REMAKE.md has the sizes and an example layers.ini
   filter=crt        integer, sharp, smooth, scanlines, soft-scanlines,
                     crt, crt-curved
   fullscreen=1      0 window, 1 fullscreen

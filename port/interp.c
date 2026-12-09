@@ -1,5 +1,6 @@
 /* interp.c — see interp.h.  Presentation only: no Game writes, no input. */
 #include "interp.h"
+#include "parallax.h"
 #include "smooth.h"
 #include <math.h>
 #include <stdlib.h>
@@ -339,8 +340,18 @@ int interp_selftest(FILE *out)
             vs.logic_hz, vs.present_hz, vs.logic_steps, vs.presents, vs.hash);
     fprintf(out, "FR 144       logic_fps=%.3f present_fps=%.3f steps=%u presents=%u hash=%08x\n",
             hz.logic_hz, hz.present_hz, hz.logic_steps, hz.presents, hz.hash);
-    int ok = orig.hash == vs.hash && vs.hash == hz.hash
+    /* Parallax is armed only while a picture is drawn.  Turning it on must not
+     * change the logic hash of this replay. */
+    int px_was = parallax_enabled();
+    parallax_set_enabled(1);
+    PaceResult px;
+    pace_run(5.0, 84.5, 1000.0 / 60.0, 1, script, (int)sizeof script, &px);
+    parallax_set_enabled(px_was);
+    fprintf(out, "FR parallax-on logic_fps=%.3f present_fps=%.3f steps=%u presents=%u hash=%08x\n",
+            px.logic_hz, px.present_hz, px.logic_steps, px.presents, px.hash);
+    int ok = orig.hash == vs.hash && vs.hash == hz.hash && hz.hash == px.hash
           && orig.logic_steps == vs.logic_steps && vs.logic_steps == hz.logic_steps
+          && px.logic_steps == orig.logic_steps && px.presents == vs.presents
           && orig.alpha_ok && vs.alpha_ok && hz.alpha_ok
           && orig.snap_ok && vs.snap_ok && hz.snap_ok
           && hz.presents > vs.presents && vs.presents > orig.presents;
