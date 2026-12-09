@@ -2,10 +2,11 @@
  *
  * At startup the port scans a user folder (hd/, mods/, --hd, the ini) for
  * PNGs named after the original cells.  While a frame is drawn, the renderer
- * records each cell it blits.  The presentation step nearest-neighbour scales
- * the finished picture by the art's scale, then paints any replacement over
- * the pixels that cell still owns, so a sprite in front of a replaced tile
- * keeps its silhouette.
+ * records each cell it blits.  The presentation step enlarges the picture by
+ * the art's scale, then samples each replacement once per output pixel, so a
+ * 32x32 PNG on an 8x8 cell keeps its texels.  A fully transparent texel in a
+ * masked cell does not claim that pixel, so whatever was drawn behind shows
+ * through.  A sprite with no PNG still claims the pixels it drew.
  *
  * Nothing here runs unless a PNG was actually loaded, and the indexed
  * framebuffer the engine and `make verify` use is not modified.

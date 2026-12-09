@@ -646,6 +646,59 @@ static void t_hd(void)
     ck(png_read_rgba(path, &rgba, &w, &h) == 0 && w == 2 && h == 2 && rgba && rgba[0] == 1 && rgba[3] == 255 && rgba[4] == 4,
        "png read");
     free(rgba);
+
+    /* A 4x PNG whose texels alternate must come out as that checker.  Sampling
+     * once per original pixel would paint each 4x4 block a single colour. */
+    hd_reset();
+    enum { CELL = 8, FACT = 4, ART = CELL * FACT };
+    uint8_t *chk = (uint8_t *)malloc((size_t)ART * ART * 4);
+    ck(chk != NULL, "checker buffer");
+    if (chk) {
+        for (int y = 0; y < ART; y++) for (int x = 0; x < ART; x++) {
+            int on = ((x ^ y) & 1) == 0;
+            uint8_t *p = chk + ((size_t)y * ART + x) * 4;
+            p[0] = on ? 255 : 0;
+            p[1] = 0;
+            p[2] = on ? 0 : 255;
+            p[3] = 255;
+        }
+        hd_add_rgba(HD_TILE, 0, 2, chk, ART, ART, CELL);
+        free(chk);
+    }
+    uint8_t src8[CELL * CELL * 3];
+    memset(src8, 1, sizeof src8);
+    hd_begin();
+    hd_note(HD_TILE, 0, 2, 0, 0, CELL, CELL, mask);
+    out = hd_composite(src8, CELL, CELL, &ow, &oh);
+    ck(out && ow == ART && oh == ART, "4x art presents at %dx%d", ow, oh);
+    int checker = out && ow == ART && oh == ART;
+    if (checker) {
+        for (int y = 0; y < ART; y++) for (int x = 0; x < ART; x++) {
+            int on = ((x ^ y) & 1) == 0;
+            const uint8_t *p = out + ((size_t)y * ART + x) * 3;
+            if (p[0] != (on ? 255 : 0) || p[1] != 0 || p[2] != (on ? 0 : 255)) checker = 0;
+        }
+    }
+    ck(checker, "a 1-texel checker stays a checker at output resolution");
+    /* One transparent texel in a masked sprite must not claim the pixel. */
+    uint8_t *sprp = (uint8_t *)malloc((size_t)ART * ART * 4);
+    ck(sprp != NULL, "sprite buffer");
+    if (sprp) {
+        for (int i = 0; i < ART * ART; i++) {
+            sprp[i * 4] = 0; sprp[i * 4 + 1] = 200; sprp[i * 4 + 2] = 0; sprp[i * 4 + 3] = 255;
+        }
+        sprp[1 * 4 + 3] = 0; /* texel (1,0) */
+        hd_add_rgba(HD_HERO, 0, 3, sprp, ART, ART, CELL);
+        free(sprp);
+    }
+    hd_begin();
+    hd_note(HD_TILE, 0, 2, 0, 0, CELL, CELL, mask);
+    hd_note(HD_HERO, 0, 3, 0, 0, CELL, CELL, mask);
+    out = hd_composite(src8, CELL, CELL, &ow, &oh);
+    ck(out && out[0] == 0 && out[1] == 200 && out[2] == 0
+          && out[3] == 0 && out[4] == 0 && out[5] == 255
+          && out[6] == 0 && out[7] == 200 && out[8] == 0,
+       "a transparent texel lets the checker behind show, and opaque texels cover it");
     hd_reset();
 }
 

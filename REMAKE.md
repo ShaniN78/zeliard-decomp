@@ -193,9 +193,11 @@ python3 tools/export_hd.py "$ZELIARD_DATA" ./hd-export
 
 Then copy the cells you want to redraw into `hd/` and replace the pixels. Any
 multiple of the original size works (16×16, 32×32, …). The picture is scaled
-by the largest multiple found, up to 6, and each replacement is sampled into
-that grid. Colour 0 on a sprite stays transparent; draw real transparency in
-the PNG if you need a different outline.
+by the largest multiple found, up to 6. Each output pixel samples the PNG, so
+a 32×32 replacement of an 8×8 cell keeps the 4× detail instead of collapsing
+to one colour per original pixel. A fully transparent texel in a sprite does
+not cover the art behind it. Colour 0 on a sprite stays transparent; draw real
+transparency in the PNG if you need a different outline.
 
 | file | what it replaces |
 |---|---|

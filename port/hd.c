@@ -226,19 +226,24 @@ void hd_note(int kind, int a, int b, int x, int y, int w, int h, const uint8_t *
     if (n->use_mask) memcpy(n->mask, mask, 64);
 }
 
-static void sample(const HdImg *im, int sx, int sy, int logical_w, int logical_h, uint8_t *rgba)
+/* Map one output pixel onto the PNG.  ox/oy are in the cell's scaled grid
+ * (n->w * scale by n->h * scale), so a 32x32 PNG on an 8x8 cell keeps every
+ * texel instead of collapsing to one colour per original pixel. */
+static void sample_sub(const HdImg *im, int ox, int oy, int out_w, int out_h, uint8_t *rgba)
 {
-    if (logical_w < 1) logical_w = 1;
-    if (logical_h < 1) logical_h = 1;
-    if (sx < 0) sx = 0;
-    if (sy < 0) sy = 0;
-    if (sx >= logical_w) sx = logical_w - 1;
-    if (sy >= logical_h) sy = logical_h - 1;
-    int px = sx * im->w / logical_w;
-    int py = sy * im->h / logical_h;
+    if (out_w < 1) out_w = 1;
+    if (out_h < 1) out_h = 1;
+    if (ox < 0) ox = 0;
+    if (oy < 0) oy = 0;
+    if (ox >= out_w) ox = out_w - 1;
+    if (oy >= out_h) oy = out_h - 1;
+    long px = (long)ox * im->w / out_w;
+    long py = (long)oy * im->h / out_h;
+    if (px < 0) px = 0;
+    if (py < 0) py = 0;
     if (px >= im->w) px = im->w - 1;
     if (py >= im->h) py = im->h - 1;
-    memcpy(rgba, im->rgba + ((size_t)py * im->w + px) * 4, 4);
+    memcpy(rgba, im->rgba + ((size_t)py * (size_t)im->w + (size_t)px) * 4, 4);
 }
 
 const uint8_t *hd_composite(const uint8_t *rgb, int w, int h, int *ow, int *oh)
@@ -285,14 +290,18 @@ const uint8_t *hd_composite(const uint8_t *rgb, int w, int h, int *ow, int *oh)
                 int fx = n->x + sx;
                 if (fx < 0 || fx >= w) continue;
                 if (n->use_mask && !n->mask[sy * 8 + sx]) continue;
-                uint8_t pix[4];
-                if (im) sample(im, sx, sy, n->w, n->h, pix);
                 for (int dy = 0; dy < s; dy++) {
                     int yy = fy * s + dy;
                     for (int dx = 0; dx < s; dx++) {
                         int xx = fx * s + dx;
                         size_t i = (size_t)yy * dw + xx;
                         if (claim[i]) continue;
+                        uint8_t pix[4] = { 0, 0, 0, 0 };
+                        if (im) sample_sub(im, sx * s + dx, sy * s + dy, n->w * s, n->h * s, pix);
+                        /* A hole in a masked sprite is not a claim: the art
+                         * behind this cell has to show through.  A note with
+                         * no PNG still claims, so a sprite keeps its silhouette. */
+                        if (im && n->use_mask && pix[3] == 0) continue;
                         claim[i] = 1;
                         if (!im || pix[3] == 0) continue;
                         uint8_t *d = out_buf + i * 3;
