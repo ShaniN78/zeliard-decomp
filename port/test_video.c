@@ -15,6 +15,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
+#include <utime.h>
 #include "video.h"
 #include "upscale.h"
 #include "hd.h"
@@ -966,6 +968,80 @@ static void t_hd(void)
     hd_reset();
 }
 
+/* Lazy decode must match handing the same pixels to hd_add_rgba, and .cache.bin
+ * must come back with those pixels until a file changes. */
+static void t_hd_lazy(void)
+{
+    printf("hd lazy         ");
+    const char *root = "/tmp/zel_hd_lazy";
+    char path[256];
+    mkdir(root, 0755);
+    snprintf(path, sizeof path, "%s/tiles", root); mkdir(path, 0755);
+    snprintf(path, sizeof path, "%s/tiles/mpp1", root); mkdir(path, 0755);
+    uint8_t red[32 * 32 * 3], green[32 * 32 * 3], blue[32 * 32 * 3];
+    for (int i = 0; i < 32 * 32; i++) {
+        red[i * 3] = 255; red[i * 3 + 1] = 0; red[i * 3 + 2] = 0;
+        green[i * 3] = 0; green[i * 3 + 1] = 255; green[i * 3 + 2] = 0;
+        blue[i * 3] = 0; blue[i * 3 + 1] = 0; blue[i * 3 + 2] = 255;
+    }
+    ck(png_write_rgb("/tmp/zel_hd_lazy/tiles/mpp1/cell_01.png", red, 32, 32) == 0
+        && png_write_rgb("/tmp/zel_hd_lazy/tiles/mpp1/cell_02.png", green, 32, 32) == 0,
+       "wrote two 32x32 cells");
+
+    uint8_t *rgba = NULL; int w = 0, h = 0;
+    ck(png_read_rgba("/tmp/zel_hd_lazy/tiles/mpp1/cell_01.png", &rgba, &w, &h) == 0 && w == 32,
+       "eager decode");
+    hd_reset();
+    hd_add_rgba(HD_TILE, 0, 1, rgba, w, h, 8);
+    free(rgba);
+    uint8_t src[16 * 8 * 3];
+    memset(src, 9, sizeof src);
+    hd_begin();
+    hd_note(HD_TILE, 0, 1, 0, 0, 8, 8, NULL);
+    int ow = 0, oh = 0;
+    const uint8_t *out = hd_composite(src, 16, 8, &ow, &oh);
+    ck(out && ow == 64 && oh == 32 && rgb_eq(out, ow, 0, 0, 255, 0, 0),
+       "eager composite is the 4x cell");
+
+    hd_reset();
+    int added = hd_load(root);
+    ck(added == 2 && hd_decode_count() == 0 && !hd_cache_hit(),
+       "indexing does not decode (%d added, %d decodes)", added, hd_decode_count());
+    hd_begin();
+    hd_note(HD_TILE, 0, 1, 0, 0, 8, 8, NULL);
+    hd_note(HD_TILE, 0, 2, 8, 0, 8, 8, NULL);
+    out = hd_composite(src, 16, 8, &ow, &oh);
+    ck(out && ow == 64 && oh == 32 && rgb_eq(out, ow, 0, 0, 255, 0, 0)
+          && rgb_eq(out, ow, 32, 0, 0, 255, 0),
+       "lazy composite matches eager and the second cell");
+    ck(hd_decode_count() == 2, "both cells decoded on use (%d)", hd_decode_count());
+
+    hd_reset();
+    added = hd_load(root);
+    ck(added == 2 && hd_cache_hit() && hd_decode_count() == 0,
+       "second load reads the pixel cache");
+    hd_begin();
+    hd_note(HD_TILE, 0, 1, 0, 0, 8, 8, NULL);
+    hd_note(HD_TILE, 0, 2, 8, 0, 8, 8, NULL);
+    out = hd_composite(src, 16, 8, &ow, &oh);
+    ck(out && rgb_eq(out, ow, 0, 0, 255, 0, 0) && rgb_eq(out, ow, 32, 0, 0, 255, 0)
+          && hd_decode_count() == 0,
+       "cached pixels composite without another inflate");
+
+    ck(png_write_rgb("/tmp/zel_hd_lazy/tiles/mpp1/cell_01.png", blue, 32, 32) == 0, "rewrote cell_01");
+    struct utimbuf ub;
+    ub.actime = ub.modtime = time(NULL) + 10;
+    utime("/tmp/zel_hd_lazy/tiles/mpp1/cell_01.png", &ub);
+    hd_reset();
+    added = hd_load(root);
+    ck(added == 2 && !hd_cache_hit(), "a changed file drops the cache");
+    hd_begin();
+    hd_note(HD_TILE, 0, 1, 0, 0, 8, 8, NULL);
+    out = hd_composite(src, 16, 8, &ow, &oh);
+    ck(out && rgb_eq(out, ow, 0, 0, 0, 0, 255), "the new pixels are the ones composited");
+    hd_reset();
+}
+
 int main(int argc, char **argv)
 {
     const char *dir = argc > 1 ? argv[1] : "../zeliard";
@@ -982,6 +1058,7 @@ int main(int argc, char **argv)
     t_dissolve(dir); printf("ok\n");
     t_upscale(); printf("ok\n");
     t_hd(); printf("ok\n");
+    t_hd_lazy(); printf("ok\n");
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

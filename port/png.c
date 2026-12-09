@@ -1,9 +1,17 @@
+#define _POSIX_C_SOURCE 200809L
 #include "png.h"
 #define MINIZ_NO_STDIO
 #include "third_party/miniz/miniz.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/stat.h>
+#endif
 
 static uint32_t crc_table[256];
 static void crc_init(void)
@@ -96,20 +104,78 @@ static int paeth(int a, int b, int c)
     return c;
 }
 
+/* One sequential read of the whole file.  Windows asks the cache for a
+ * sequential scan; POSIX uses a single read on the fd. */
+static uint8_t *read_whole(const char *path, size_t *out_n)
+{
+#ifdef _WIN32
+    HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                           FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    LARGE_INTEGER sz;
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart < 8 || sz.QuadPart > 64 * 1024 * 1024) {
+        CloseHandle(h);
+        return NULL;
+    }
+    size_t n = (size_t)sz.QuadPart;
+    uint8_t *buf = (uint8_t *)malloc(n);
+    if (!buf) { CloseHandle(h); return NULL; }
+    size_t got = 0;
+    while (got < n) {
+        DWORD chunk = (DWORD)((n - got) > (1u << 20) ? (1u << 20) : (n - got));
+        DWORD r = 0;
+        if (!ReadFile(h, buf + got, chunk, &r, NULL) || r == 0) { free(buf); CloseHandle(h); return NULL; }
+        got += r;
+    }
+    CloseHandle(h);
+    *out_n = n;
+    return buf;
+#else
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return NULL;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size < 8 || st.st_size > 64 * 1024 * 1024) { close(fd); return NULL; }
+    size_t n = (size_t)st.st_size;
+    uint8_t *buf = (uint8_t *)malloc(n);
+    if (!buf) { close(fd); return NULL; }
+    size_t got = 0;
+    while (got < n) {
+        ssize_t r = read(fd, buf + got, n - got);
+        if (r <= 0) { free(buf); close(fd); return NULL; }
+        got += (size_t)r;
+    }
+    close(fd);
+    *out_n = n;
+    return buf;
+#endif
+}
+
+int png_peek_size(const char *path, int *width, int *height)
+{
+    if (width) *width = 0;
+    if (height) *height = 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    uint8_t b[24];
+    size_t n = fread(b, 1, 24, f);
+    fclose(f);
+    static const uint8_t sig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
+    if (n != 24 || memcmp(b, sig, 8) != 0 || memcmp(b + 12, "IHDR", 4) != 0) return -1;
+    int w = (int)be32(b + 16), h = (int)be32(b + 20);
+    if (w <= 0 || h <= 0 || w > 4096 || h > 4096) return -1;
+    if (width) *width = w;
+    if (height) *height = h;
+    return 0;
+}
+
 int png_read_rgba(const char *path, uint8_t **rgba, int *width, int *height)
 {
     if (rgba) *rgba = NULL;
     if (width) *width = 0;
     if (height) *height = 0;
-    FILE *f = fopen(path, "rb");
-    if (!f) return -1;
-    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return -1; }
-    long sz = ftell(f);
-    if (sz < 8 || sz > 64 * 1024 * 1024) { fclose(f); return -1; }
-    if (fseek(f, 0, SEEK_SET) != 0) { fclose(f); return -1; }
-    uint8_t *file = (uint8_t *)malloc((size_t)sz);
-    if (!file || fread(file, 1, (size_t)sz, f) != (size_t)sz) { free(file); fclose(f); return -1; }
-    fclose(f);
+    size_t sz = 0;
+    uint8_t *file = read_whole(path, &sz);
+    if (!file) return -1;
     static const uint8_t sig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
     if (memcmp(file, sig, 8) != 0) { free(file); return -1; }
 

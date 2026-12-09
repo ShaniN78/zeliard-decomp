@@ -8,3 +8,5 @@
 /disasm/
 __pycache__/
 /build/
+# decoded HD art cache, rebuilt from the user's own hd/ folder
+.cache.bin

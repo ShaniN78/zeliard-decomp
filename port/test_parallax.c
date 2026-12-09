@@ -152,7 +152,9 @@ static void t_paint(void)
     int n = parallax_scan(root);
     ck(n == 1, "the town set loads (got %d)", n);
     const ParallaxSet *town = parallax_for_town(1);
-    ck(town && town->n == 1 && town->layer[0].rgba, "Muralla is found by index");
+    ck(town && town->n == 1 && town->layer[0].w == 2 && town->layer[0].h == 2
+          && !strcmp(town->layer[0].file, "sky.png"),
+       "Muralla is found by index, header only");
     ck(parallax_for_town(2) == NULL, "Satono has no set and no default");
     ck(parallax_for_cave("MP10") == NULL, "a cave with no folder has no set");
     /* default fallback */
