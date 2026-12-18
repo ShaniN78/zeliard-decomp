@@ -6,6 +6,7 @@
 #include "enemy.h"
 #include "status.h"
 #include "audio.h"
+#include "monsters_ext.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -621,6 +622,7 @@ static int modern_dirs(Game *g, uint8_t dirs)
 /* 6343 */
 static void hero_input(Game *g)
 {
+    if (monsters_ext_hero_halt(g)) { g->walk_dir = 0; return; }   /* shock stun or a freeze tick; 0 when elemental status is off */
     g->walk_dir = 0;
     uint8_t dirs = g->dirs;
     if (g->modern_jump) {                             /* #154; off: the original's path, untouched */

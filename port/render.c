@@ -3,6 +3,7 @@
 #include "video.h"
 #include "text.h"
 #include "enemy.h"
+#include "monsters_ext.h"
 #include "smooth.h"
 #include "hd.h"
 #include "interp.h"
@@ -455,6 +456,7 @@ static void draw_enemies(uint8_t *fb, const Game *g)
             if (u == VR - 1) skip[2] = skip[3] = 1;                    /* 3468: [4FF1]==1, no bottom pair */
         }
         if (u < -1 || u >= VR + 2) continue;
+        monsters_ext_note_sprite(g, o, v_x + sc * 8, VY(sr));
         for (int k = 0; k < 4; k++) {
             int cell = fr[1 + k];
             if (skip[k]) continue;

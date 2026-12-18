@@ -119,6 +119,8 @@ static int find_img(int kind, int a, int b)
     return -1;
 }
 
+int hd_loaded(int kind, int a, int b) { return find_img(kind, a, b) >= 0; }
+
 void hd_add_rgba(int kind, int a, int b, const uint8_t *rgba, int w, int h, int logical_w)
 {
     if (!rgba || w <= 0 || h <= 0 || logical_w <= 0) return;
@@ -262,6 +264,19 @@ static int parse_key(const char *rel, int *kind, int *a, int *b, int *logical)
         }
         if (sscanf(rel, "extra/shield/%d.png%n", &id, &n) == 1 && rel[n] == 0 && id > 0) {
             *kind = HD_EXTRA; *a = 4; *b = id; *logical = 16; return 1;
+        }
+        /* Tactical monsters (monsters_ext.h).  Absent files leave the tint. */
+        if (sscanf(rel, "monster/arch/%d.png%n", &id, &n) == 1 && rel[n] == 0 && id > 0) {
+            *kind = HD_EXTRA; *a = 5; *b = id; *logical = 16; return 1;
+        }
+        if (sscanf(rel, "monster/elite/%d.png%n", &id, &n) == 1 && rel[n] == 0 && id >= 0) {
+            *kind = HD_EXTRA; *a = 6; *b = id; *logical = 16; return 1;
+        }
+        if (sscanf(rel, "monster/status/%d.png%n", &id, &n) == 1 && rel[n] == 0 && id > 0) {
+            *kind = HD_EXTRA; *a = 7; *b = id; *logical = 8; return 1;
+        }
+        if (sscanf(rel, "monster/bolt/%d.png%n", &id, &n) == 1 && rel[n] == 0 && id > 0) {
+            *kind = HD_EXTRA; *a = 8; *b = id; *logical = 8; return 1;
         }
     }
     return 0;

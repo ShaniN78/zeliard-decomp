@@ -6,6 +6,7 @@
 #include "gfx.h"
 #include "rpg.h"
 #include "extra.h"
+#include "monsters_ext.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -15,6 +16,7 @@
 void hero_damage(Game *g, unsigned dmg)
 {
     dmg = extra_mitigate(g, dmg);   /* the Escudo ward; returns dmg unchanged when it is off */
+    dmg = monsters_ext_hero_incoming(g, dmg);   /* shock bonus and an elemental bolt's status; dmg unchanged when off */
     g->hp = (uint16_t)(g->hp > dmg ? g->hp - dmg : 0);
 }
 
@@ -83,6 +85,7 @@ void hero_die(Game *g)
 /* 0x9851  vec 28 */
 uint8_t damage_for_source(const Game *g, uint8_t src)
 {
+    monsters_ext_note_source(src);   /* remembered for a boss's elemental hit; no-op when off */
     if (src == EXTRA_HIT_SRC) return extra_spell_hit_damage();          /* 0 when extra content is off */
     if (src == 1) {
         uint8_t xd = extra_sword_damage(g);                             /* 0 for swords 1..6 and when off */
@@ -126,13 +129,17 @@ void kill_with_exp(Game *g, MapObj *o)
         /* side-file bestiary; a no-op unless character_page bound a tracker */
         rpg_note_kill(g->map ? g->map->cavern : 0, o->type & 7);
     }
+    monsters_ext_on_death(g, o);   /* split / elite bonus; no-op when extra monsters are off */
     enemy_killed(g, o);
 }
 
 /* 0x97B5  vec 26.  Every AI calls this when it sees hit & 0x20. */
 void enemy_take_damage(Game *g, MapObj *o)
 {
-    uint8_t d = damage_for_source(g, (uint8_t)(o->hit & 0x1F));
+    uint8_t src = (uint8_t)(o->hit & 0x1F);
+    uint8_t d = damage_for_source(g, src);
+    d = (uint8_t)monsters_ext_adjust_damage(g, o, src, d);   /* raw d when elemental status is off */
+    monsters_ext_on_hit(g, o, src, d);
     if (o->hp > d) { o->hp = (uint8_t)(o->hp - d); SFX_SET(g->sfx_request, 6); return; }
     int i = (int)(o - g->obj);
     uint8_t *f = (!(o->type & 1) && (o->flags & 0x10) && i + 1 < g->nobj) ? &o[1].flags : &o->flags;   /* 97CD */
@@ -256,6 +263,7 @@ void sword_advance(Game *g)
 /* 0x6E3B  Sword input, once per frame before frame(). */
 void sword_input(Game *g)
 {
+    if (monsters_ext_hero_halt(g)) return;   /* shock stun or a freeze tick; 0 when elemental status is off */
     if (!g->sword) return;
     if ((g->buttons & 1) && g->vstate != V_GROUND && !g->conveyor && (g->dirs & DIR_DOWN)) {   /* 6E45 */
         g->attack_type = 2; g->attack_var = 2;
@@ -303,6 +311,11 @@ void sword_apply(Game *g)
         MapObj *o = &g->obj[oi];
         if (o->type & 0x20) continue;
         if (o->hit & 0x20) continue;
+        if (monsters_ext_sword_blocked(g, o)) {          /* shielded guard, frontal slash only */
+            monsters_ext_clink(g, o);
+            SFX_SET(g->sfx_request, 8);
+            continue;
+        }
         o->hit = (uint8_t)((o->hit & 0xE0) | 0x40 | 1);
         extra_on_sword_hit(g);                  /* Dawn's leech; no-op for the original six */
     }
@@ -358,8 +371,9 @@ void hero_enemy_contact(Game *g)
         if (!g->hit_side[i] || g->hero_dead) continue;
         int facing_left = (g->hero_flags & FACE_LEFT) != 0;
         int shielded = i < 2 ? facing_left : !facing_left;              /* 75BA / 75CE */
-        if (shielded) hero_damage_shielded(g, g->contact_damage);
-        else { hero_damage(g, g->contact_damage); SFX_SET(g->sfx_request, 9); }
+        unsigned dealt = monsters_ext_scale_contact(g, g->contact_damage);
+        if (shielded) hero_damage_shielded(g, dealt);
+        else { hero_damage(g, dealt); SFX_SET(g->sfx_request, 9); }
     }
     g->hero_hit = g->hero_hit_flash =
         (uint8_t)(g->hit_side[0] | g->hit_side[1] | g->hit_side[2] | g->hit_side[3]);

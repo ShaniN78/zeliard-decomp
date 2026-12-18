@@ -41,6 +41,7 @@
 #include "config.h"
 #include "rpg.h"
 #include "extra.h"
+#include "monsters_ext.h"
 #include "sync.h"
 #include "synclife.h"
 #include "syncdlg.h"
@@ -2714,6 +2715,20 @@ static const uint8_t *rpg_on_picture(const App *a, const uint8_t *rgb, int w, in
     return p ? p : rgb;
 }
 
+/* Status icons and floating damage.  Drawn after parallax (rpg_on_picture's
+ * neighbour) and clipped to the zoom=1 crop so the stone frame stays clean.
+ * Off, the pointer is unchanged. */
+static const uint8_t *monsters_on_picture(const App *a, const uint8_t *rgb, int w, int h, int base_w)
+{
+    if (!rgb || w < 1 || h < 1) return rgb;
+    int scale = (base_w > 0 && w >= base_w && w % base_w == 0) ? w / base_w : 1;
+    int src_h = h / scale;
+    int zx = 0, zy = 0, zw = 0, zh = 0;
+    present_cue_rect(base_w > 0 ? base_w : w, src_h > 0 ? src_h : h, &zx, &zy, &zw, &zh);
+    const uint8_t *p = monsters_ext_paint(rgb, w, h, scale, &a->sh.g, zx, zy, zw, zh);
+    return p ? p : rgb;
+}
+
 #ifdef HAVE_SDL
 /* Upload a picture of any size to the one streaming texture, re-creating it when the size changes
  * (only on entering or leaving a wide cavern frame). */
@@ -2726,6 +2741,7 @@ static void tex_upload(App *a, const uint8_t *rgb, int w, int h)
         if (px) rgb = px;
     }
     rgb = rpg_on_picture(a, rgb, w, h, base_w);
+    rgb = monsters_on_picture(a, rgb, w, h, base_w);
     if (!a->tex || a->tex_w != w || a->tex_h != h) {
         if (a->tex) SDL_DestroyTexture(a->tex);
         a->tex = SDL_CreateTexture(a->ren, SDL_PIXELFORMAT_RGB24, SDL_TEXTUREACCESS_STREAMING, w, h);
@@ -2779,6 +2795,10 @@ static void usage(void)
         "  --frame-selftest  hash a scripted replay at original, 60 Hz and 144 Hz and exit.\n"
         "  --extra-content on|off   extra spells and weapons (window default on; a headless\n"
         "              run stays on the original set unless this is on).  See docs/SPELLS_WEAPONS.md.\n"
+        "  --extra-monsters on|off  tactical archetypes and roaming elites (default off).\n"
+        "  --elemental-status on|off  burn, freeze, shock and poison (default off).\n"
+        "  --remake-difficulty on|off  harder enemy cadence and boss phases (default off).\n"
+        "              See docs/MONSTERS_ELEMENTAL.md.  A headless run stays off unless the flag is on.\n"
         "  --jump-height N   rise cap in rows (0..64).  Default is the original 2, or 4 with\n"
         "              Feruza shoes (shoes still double N unless jump_shoes=0).  Conveyor kick\n"
         "              and the ice refill stay at the original cap unless --jump-couple.\n"
@@ -2975,6 +2995,7 @@ static int fb_write_png(App *a, const char *path)
     int base_w = vw;
     rgb = finish_rgb(a, rgb, &vw, &vh);
     rgb = rpg_on_picture(a, rgb, vw, vh, base_w);
+    rgb = monsters_on_picture(a, rgb, vw, vh, base_w);
     if (png_write_rgb(path, rgb, vw, vh)) { fprintf(stderr, "cannot write %s\n", path); return -1; }
     return 0;
 }
@@ -4622,8 +4643,8 @@ int main(int argc, char **argv)
     int have_scale = 0, have_fullscreen = 0, have_zoom = 0, have_smooth = 0, have_wide = 0, have_video = 0, have_filter = 0,
         have_aspect = 0, have_music = 0, have_speaker = 0, have_split = 0, have_lock = 0, have_fix_feather = 0, have_fast_talk = 0,
         have_speed = 0, have_modern = 0, have_mctl = 0, have_upscale = 0, have_jump = 0, have_fall = 0, have_couple = 0, have_shoes = 0,
-        have_fr = 0, have_ip = 0, have_extra = 0;
-    int extra_on = 1;
+        have_fr = 0, have_ip = 0, have_extra = 0, have_mon = 0, have_elem = 0, have_remake = 0;
+    int extra_on = 1, mon_on = 0, elem_on = 0, remake_on = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--dir") && i + 1 < argc) dir = argv[++i];
         else if (!strcmp(argv[i], "--map") && i + 1 < argc) { map_idx = (int)strtol(argv[++i], NULL, 0); explicit_start = 1; }
@@ -4664,6 +4685,27 @@ int main(int argc, char **argv)
             else if (!strcmp(v, "off") || !strcmp(v, "0")) extra_on = 0;
             else { fprintf(stderr, "--extra-content: expected on or off\n"); return 2; }
             have_extra = 1;
+        }
+        else if (!strcmp(argv[i], "--extra-monsters") && i + 1 < argc) {
+            const char *v = argv[++i];
+            if (!strcmp(v, "on") || !strcmp(v, "1")) mon_on = 1;
+            else if (!strcmp(v, "off") || !strcmp(v, "0")) mon_on = 0;
+            else { fprintf(stderr, "--extra-monsters: expected on or off\n"); return 2; }
+            have_mon = 1;
+        }
+        else if (!strcmp(argv[i], "--elemental-status") && i + 1 < argc) {
+            const char *v = argv[++i];
+            if (!strcmp(v, "on") || !strcmp(v, "1")) elem_on = 1;
+            else if (!strcmp(v, "off") || !strcmp(v, "0")) elem_on = 0;
+            else { fprintf(stderr, "--elemental-status: expected on or off\n"); return 2; }
+            have_elem = 1;
+        }
+        else if (!strcmp(argv[i], "--remake-difficulty") && i + 1 < argc) {
+            const char *v = argv[++i];
+            if (!strcmp(v, "on") || !strcmp(v, "1")) remake_on = 1;
+            else if (!strcmp(v, "off") || !strcmp(v, "0")) remake_on = 0;
+            else { fprintf(stderr, "--remake-difficulty: expected on or off\n"); return 2; }
+            have_remake = 1;
         }
         else if (!strcmp(argv[i], "--jump-height") && i + 1 < argc) {
             a.jump_height = atoi(argv[++i]);
@@ -5175,6 +5217,23 @@ int main(int argc, char **argv)
     else extra_set_enabled(cfg.extra_content != 0);
     if (extra_enabled() && !a.headless)
         fprintf(stderr, "[extra] extra spells and weapons are on (extra_content=off for the original set)\n");
+    /* Tactical monsters, elemental status and remake difficulty default off,
+     * including a window whose ini never mentions them.  Headless runs
+     * (--screenshot, --trace, --frame-selftest) stay off unless the flag is on,
+     * so the logic hash does not move. */
+    monsters_ext_reset();
+    {
+        int mon = a.headless ? (have_mon && mon_on) : (have_mon ? mon_on : cfg.extra_monsters == 1);
+        int elem = a.headless ? (have_elem && elem_on) : (have_elem ? elem_on : cfg.elemental_status == 1);
+        int rem = a.headless ? (have_remake && remake_on) : (have_remake ? remake_on : cfg.remake_difficulty == 1);
+        monsters_ext_set_monsters(mon);
+        monsters_ext_set_status(elem);
+        monsters_ext_set_remake(rem);
+        if (elem) monsters_ext_bind_side(cfg.path[0] ? cfg.path : NULL);
+        if ((mon || elem || rem) && !a.headless)
+            fprintf(stderr, "[monsters] extra_monsters=%s elemental_status=%s remake_difficulty=%s\n",
+                    mon ? "on" : "off", elem ? "on" : "off", rem ? "on" : "off");
+    }
     snprintf(g->player_name, sizeof g->player_name, "%s", save_name);    /* FF6C..FF73 */
     if (load_name && player_load_usr(g, sh->dir, load_name) == 0) {      /* town.bin 7592 restore_game */
         /* 7695 leaves the chosen file's name in FF6C (75C6 builds NAME.USR

@@ -6,6 +6,7 @@
 #include "boss.h"
 #include "sar.h"
 #include "player.h"      /* P_GLORY_CREST */
+#include "monsters_ext.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -86,6 +87,7 @@ void enemies_load(Game *g)
     }
     g->nobj = n;
     g->obj_index = (uint8_t)n;      /* 9667: the entry pass counts every record into FF4A */
+    monsters_ext_on_load(g);
 }
 
 static inline int obj_ring(const Game *g, const MapObj *o) { return game_ring_index(g, o->row, o->rcol); }
@@ -393,33 +395,41 @@ void enemy_spawn(Game *g, MapObj *o)
         g->under_sprite[idx + 1] = 0;
         g->ring[q] = (uint8_t)(0x80 | (idx + 1));
     }
+    monsters_ext_on_spawn(g, o);
 }
 
 /* 8DF7 jmp [cs:A000].  Only EAI1 (cavern 1) is ported so far; in the other
  * caverns the enemies stand still but can still be hit and killed. */
 static void ai_entry(Game *g, MapObj *o)
 {
+    if (monsters_ext_before_ai(g, o)) {
+        monsters_ext_after_ai(g, o);
+        return;
+    }
     /* fight.bin 9CBC request table: 0 EAI1, 1 CRAB, 2 EAI2, 3 TAKO, 4 EAI3,
      * 5 TORI, 6 EAI4, 7 ZELA, 8 EAI5, 9 MEDA, 10 EAI6, 11 LEGA, 12 EAI7,
      * 13 DRGN, 14 EAI8, 15 AKMA, 16 MAO1, 17 MAO2, 18 ZEL2. */
     switch (g->ai ? g->ai->index : -1) {
-    case 0:  eai1_entry(g, o); return;
-    case 2:  eai2_entry(g, o); return;
-    case 4:  eai3_entry(g, o); return;
-    case 6:  eai4_entry(g, o); return;
-    case 8:  eai5_entry(g, o); return;
-    case 10: eai6_entry(g, o); return;
-    case 12: eai7_entry(g, o); return;
-    case 14: eai8_entry(g, o); return;
-    default: break;
+    case 0:  eai1_entry(g, o); break;
+    case 2:  eai2_entry(g, o); break;
+    case 4:  eai3_entry(g, o); break;
+    case 6:  eai4_entry(g, o); break;
+    case 8:  eai5_entry(g, o); break;
+    case 10: eai6_entry(g, o); break;
+    case 12: eai7_entry(g, o); break;
+    case 14: eai8_entry(g, o); break;
+    default: {
+        static int warned = -1;
+        if (warned != (g->ai ? g->ai->index : -1)) {
+            warned = g->ai ? g->ai->index : -1;
+            fprintf(stderr, "[ai] overlay %d is a boss overlay and is not ported: enemies are inert\n", warned);
+        }
+        if (!o->hp) o->hp = 1;
+        if (o->hit & 0x20) enemy_take_damage(g, o);
+        break;
     }
-    static int warned = -1;
-    if (warned != (g->ai ? g->ai->index : -1)) {
-        warned = g->ai ? g->ai->index : -1;
-        fprintf(stderr, "[ai] overlay %d is a boss overlay and is not ported: enemies are inert\n", warned);
     }
-    if (!o->hp) o->hp = 1;
-    if (o->hit & 0x20) enemy_take_damage(g, o);
+    monsters_ext_after_ai(g, o);
 }
 
 /* 0x8DAE  One object: restore the cell under its marker, expose the pending
@@ -445,6 +455,7 @@ static void enemy_step(Game *g, MapObj *o)
 /* 0x8D19  The per-frame enemy pass. */
 void enemies_update(Game *g)
 {
+    monsters_ext_frame(g);
     if (g->boss_map || g->boss_room) { boss_update(g); return; }        /* 8D1D: the boss AI does it all */
     for (int i = 0; i < g->nobj; i++) {
         MapObj *o = &g->obj[i];

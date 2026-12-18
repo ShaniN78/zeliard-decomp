@@ -3,6 +3,7 @@
  * post_boss_transition (72F1).  docs/ENEMIES.md §1/§3, src/fight.c. */
 #include "boss.h"
 #include "audio.h"
+#include "monsters_ext.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -84,6 +85,7 @@ int boss_init(Game *g)
         b->name[len] = 0;
     }
     b->col = b->start_col; b->row = b->start_row; b->hp = b->hp0;
+    monsters_ext_on_boss_init(g);   /* remake HP; no-op when remake difficulty is off */
     b->ported = 1;                  /* all eleven overlays are ported */
     if (!g->boss_map) {
         /* A [E6]-only room (MP90, FF34 = 0): the door path 6042 -> 6078 `jz 6179` skips both the
@@ -202,6 +204,7 @@ void boss_parts_end(Game *g) { (void)g; }
 void boss_damage(Game *g, unsigned d)
 {
     Boss *b = &g->boss;
+    d = monsters_ext_boss_damage(g, d);   /* elemental boss affinity; d unchanged when off */
     b->hp = (uint16_t)(b->hp > d ? b->hp - d : 0);
     if (b->hp == 0 && !g->boss_cutscene) { b->death_cnt = 0; g->boss_cutscene = 0xFF; }
 }
@@ -223,6 +226,7 @@ uint8_t boss_death_tick(Game *g)
 void boss_update(Game *g)
 {
     Boss *b = &g->boss;
+    monsters_ext_boss_tick(g);   /* remake phase bolts; no-op when remake difficulty is off */
     if (!b->active) return;
     switch (b->index) {
     case BOSS_CRAB: boss_crab_entry(g); return;

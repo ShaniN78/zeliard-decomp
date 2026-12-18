@@ -34,6 +34,7 @@ void config_init(Config *c)
     c->sync = -1;
     c->jump_height = c->fall_speed = c->jump_shoes = c->jump_couple = -1;
     c->frame_rate_mode = c->interpolate = c->parallax = c->parallax_sky = c->extra_content = -1;
+    c->extra_monsters = c->elemental_status = c->remake_difficulty = -1;
 }
 
 /* --------------------------------------------------------------- parsing */
@@ -125,6 +126,9 @@ int config_set(Config *c, const char *key, const char *val)
     if (!strcmp(key, "interpolate"))    { int v; if (!parse_bool(val, &v)) return 0; c->interpolate = v; return 1; }
     if (!strcmp(key, "parallax"))       { int v; if (!parse_bool(val, &v)) return 0; c->parallax = v; return 1; }
     if (!strcmp(key, "extra_content"))  { int v; if (!parse_bool(val, &v)) return 0; c->extra_content = v; return 1; }
+    if (!strcmp(key, "extra_monsters")) { int v; if (!parse_bool(val, &v)) return 0; c->extra_monsters = v; return 1; }
+    if (!strcmp(key, "elemental_status")) { int v; if (!parse_bool(val, &v)) return 0; c->elemental_status = v; return 1; }
+    if (!strcmp(key, "remake_difficulty")) { int v; if (!parse_bool(val, &v)) return 0; c->remake_difficulty = v; return 1; }
     if (!strcmp(key, "parallax_sky"))   { int v; if (!parse_bool(val, &v)) return 0; c->parallax_sky = v; return 1; }
     if (!strcmp(key, "hd"))             { copy_str(c->hd, sizeof c->hd, val); return 1; }
     if (!strcmp(key, "mods"))           { copy_str(c->mods, sizeof c->mods, val); return 1; }
@@ -222,6 +226,9 @@ void config_render(const Config *c, char *out, size_t n)
     if (c->interpolate >= 0) EMIT("interpolate=%s\n", c->interpolate ? "on" : "off");
     if (c->parallax >= 0) EMIT("parallax=%s\n", c->parallax ? "on" : "off");
     if (c->extra_content >= 0) EMIT("extra_content=%s\n", c->extra_content ? "on" : "off");
+    if (c->extra_monsters >= 0) EMIT("extra_monsters=%s\n", c->extra_monsters ? "on" : "off");
+    if (c->elemental_status >= 0) EMIT("elemental_status=%s\n", c->elemental_status ? "on" : "off");
+    if (c->remake_difficulty >= 0) EMIT("remake_difficulty=%s\n", c->remake_difficulty ? "on" : "off");
     if (c->parallax_sky >= 0) EMIT("parallax_sky=%s\n", c->parallax_sky ? "on" : "off");
     if (c->jump_height >= 0) EMIT("jump_height=%d\n", c->jump_height);
     if (c->fall_speed >= 1)  EMIT("fall_speed=%d\n", c->fall_speed);

@@ -121,6 +121,12 @@ void present_view(int filter, int win_w, int win_h, int sw, int sh, int dw, int 
 /* Zoom for the next present_render() calls (like present_set_portrait_top). */
 void present_set_zoom(int on);
 
+/* The source rectangle status icons and floating damage must stay inside.
+ * It is the zoom=1 crop (present_zoom_rect): playfield and HUD, not the
+ * stone frame that zoom throws away.  Cue painters clip to this so a cropped
+ * view does not slice them. */
+void present_cue_rect(int sw, int sh, int *x, int *y, int *w, int *h);
+
 #ifdef HAVE_SDL
 struct SDL_Renderer;
 struct SDL_Texture;
