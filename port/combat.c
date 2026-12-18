@@ -5,6 +5,8 @@
 #include "audio.h"
 #include "gfx.h"
 #include "rpg.h"
+#include "skills.h"
+#include "charms.h"
 #include "extra.h"
 #include "monsters_ext.h"
 #include "action.h"
@@ -18,7 +20,12 @@ void hero_damage(Game *g, unsigned dmg)
 {
     dmg = extra_mitigate(g, dmg);   /* the Escudo ward; returns dmg unchanged when it is off */
     dmg = monsters_ext_hero_incoming(g, dmg);   /* shock bonus and an elemental bolt's status; dmg unchanged when off */
+    dmg = skills_mitigate(g, dmg);
+    dmg = charms_mitigate(g, dmg);
+    skills_note_place(g->cur_map);
+    unsigned before = g->hp;
     g->hp = (uint16_t)(g->hp > dmg ? g->hp - dmg : 0);
+    if (g->hp == 0 && before) skills_second_wind(g);
 }
 
 /* 0x75E2  dmg = (dmg/2) >> ((shield+1)/2); the shield loses the same and
@@ -26,12 +33,14 @@ void hero_damage(Game *g, unsigned dmg)
 void hero_damage_shielded(Game *g, unsigned dmg)
 {
     if (!g->shield) { hero_damage(g, dmg); SFX_SET(g->sfx_request, 9); return; }
+    skills_note_guard(g);
     dmg = (dmg >> 1) >> ((g->shield + 1) >> 1);
-    if (g->shield_hp <= dmg) {
+    unsigned loss = skills_shield_loss(g, dmg);
+    if (g->shield_hp <= loss) {
         g->shield = 0; g->shield_hp = 0;
         g->hud_panels &= (uint8_t)~2;   /* 761F: [2004] style 0xFF greys bh 0xC5 w 0x18 */
         game_message_idx(g, MSG_SHIELD_BROKEN);
-    } else g->shield_hp = (uint16_t)(g->shield_hp - dmg);
+    } else g->shield_hp = (uint16_t)(g->shield_hp - loss);
     hero_damage(g, dmg); SFX_SET(g->sfx_request, 8);
 }
 
@@ -87,27 +96,30 @@ void hero_die(Game *g)
 uint8_t damage_for_source(const Game *g, uint8_t src)
 {
     monsters_ext_note_source(src);   /* remembered for a boss's elemental hit; no-op when off */
-    if (src == EXTRA_HIT_SRC) return extra_spell_hit_damage();          /* 0 when extra content is off */
-    if (src == 1) {
-        uint8_t xd = extra_sword_damage(g);                             /* 0 for swords 1..6 and when off */
-        if (xd) return xd;
+    unsigned d = 0;
+    if (src == EXTRA_HIT_SRC) d = extra_spell_hit_damage();          /* 0 when extra content is off */
+    else if (src == 1 && (d = extra_sword_damage(g)) != 0) {        /* 0 for swords 1..6 and when off */
+        /* xd is the whole slash */
+    } else {
+        static const uint8_t sword_base[6] = {1, 2, 4, 8, 0x20, 0x7F};      /* 98B8 */
+        static const uint8_t magic_base[7] = {2, 4, 8, 0x10, 0x20, 0x40, 0xFF};  /* 98BE */
+        unsigned half = g->level >> 1;
+        if (src == 0) d = half + 1;                                     /* stomp */
+        else if (src != 1) {
+            if (src == 9) { unsigned v = ((unsigned)g->level + 1) * 4; d = v > 255 ? 255 : v; }
+            else d = (src >= 2 && src <= 8) ? magic_base[src - 2] : 0;
+        } else {
+            unsigned sw = g->sword ? g->sword : 1;
+            if (sw > 6) sw = 6;
+            d = sword_base[sw - 1] + half;
+            if (d > 255) d = 255;
+            d *= (unsigned)g->attack_bonus + 1;
+            if (d > 255) d = 255;
+            if (g->attack_type == 2) { d *= 2; if (d > 255) d = 255; }
+        }
     }
-    static const uint8_t sword_base[6] = {1, 2, 4, 8, 0x20, 0x7F};      /* 98B8 */
-    static const uint8_t magic_base[7] = {2, 4, 8, 0x10, 0x20, 0x40, 0xFF};  /* 98BE */
-    unsigned half = g->level >> 1;
-    if (src == 0) return (uint8_t)(half + 1);                           /* stomp */
-    if (src != 1) {
-        if (src == 9) { unsigned v = ((unsigned)g->level + 1) * 4; return (uint8_t)(v > 255 ? 255 : v); }
-        return (src >= 2 && src <= 8) ? magic_base[src - 2] : 0;
-    }
-    unsigned sw = g->sword ? g->sword : 1;
-    if (sw > 6) sw = 6;
-    unsigned d = sword_base[sw - 1] + half;
-    if (d > 255) return 255;
-    d *= (unsigned)g->attack_bonus + 1;
     if (d > 255) d = 255;
-    if (g->attack_type == 2) { d *= 2; if (d > 255) d = 255; }
-    return (uint8_t)d;
+    return skills_scale_src(g, src, (uint8_t)d);
 }
 
 /* 0x96D5  vec 25.  No EXP, no drop. */
@@ -128,7 +140,11 @@ void kill_with_exp(Game *g, MapObj *o)
     if (!(o->type & 0x10) && g->ai) {
         exp_add(g, g->ai->exp[o->type & 0xF]);
         /* side-file bestiary; a no-op unless character_page bound a tracker */
-        rpg_note_kill(g->map ? g->map->cavern : 0, o->type & 7);
+        int cavern = g->map ? g->map->cavern : 0;
+        int cls = o->type & 7;
+        rpg_note_kill(cavern, cls);
+        charms_on_kill(g, cavern, cls);
+        if ((o->hit & 0x1F) == 1) skills_on_sword_kill(g);
     }
     monsters_ext_on_death(g, o);   /* split / elite bonus; no-op when extra monsters are off */
     enemy_killed(g, o);
@@ -138,11 +154,19 @@ void kill_with_exp(Game *g, MapObj *o)
 void enemy_take_damage(Game *g, MapObj *o)
 {
     uint8_t src = (uint8_t)(o->hit & 0x1F);
-    uint8_t d = damage_for_source(g, src);
-    d = action_adjust_damage(g, o, d);                       /* unchanged when action styles are off */
-    d = (uint8_t)monsters_ext_adjust_damage(g, o, src, d);   /* raw d when elemental status is off */
+    unsigned d = damage_for_source(g, src);
+    d = skills_adjust_hit(g, o, src, d);
+    if (d > 255) d = 255;
+    d = action_adjust_damage(g, o, (uint8_t)d);              /* unchanged when action styles are off */
+    d = monsters_ext_adjust_damage(g, o, src, d);            /* raw d when elemental status is off */
     monsters_ext_on_hit(g, o, src, d);
-    if (o->hp > d) { o->hp = (uint8_t)(o->hp - d); SFX_SET(g->sfx_request, 6); return; }
+    if (o->hp > d) {
+        o->hp = (uint8_t)(o->hp - d);
+        skills_on_dealt(g, d, src);
+        SFX_SET(g->sfx_request, 6);
+        return;
+    }
+    skills_on_dealt(g, d, src);
     int i = (int)(o - g->obj);
     uint8_t *f = (!(o->type & 1) && (o->flags & 0x10) && i + 1 < g->nobj) ? &o[1].flags : &o->flags;   /* 97CD */
     if (!(*f & 0xF)) {
@@ -150,6 +174,7 @@ void enemy_take_damage(Game *g, MapObj *o)
         if (tbl) {
             int r = krn_random(g) & 3;                                  /* 97F2: the draw is always made (#62) */
             if (g->attack_type == 2) r = 0;                             /* 97FC: a down-thrust takes entry 0 */
+            else r = skills_bias_drop(r);
             *f = (uint8_t)((*f & 0xF0) | (tbl[r] & 0xF));
         }
     }
@@ -257,6 +282,7 @@ void sword_advance(Game *g)
 {
     if (!g->attacking) return;
     g->attack_var++;                                                    /* 3E45 */
+    if (g->attacking && skills_hasten_swing(g)) g->attack_var++;
     if (g->attack_var >= (g->attack_type == 0 ? 7 : 5)) {               /* 3EAC / 3E81 / 3E54 */
         g->attacking = 0; g->attack_var = 0;                            /* 3F1A */
     }

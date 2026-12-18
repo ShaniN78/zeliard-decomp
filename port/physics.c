@@ -8,6 +8,7 @@
 #include "status.h"
 #include "audio.h"
 #include "monsters_ext.h"
+#include "skills.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -649,8 +650,8 @@ static void hero_input(Game *g)
     g->prev_facing = f;
     action_hold_crouch(g);                              /* no-op unless the crouch upgrade is on */
     if (dirs == DIR_DOWN) down_pressed(g);
-    if ((dirs & 0xC) == DIR_LEFT)  { walk_left(g);  return; }
-    if ((dirs & 0xC) == DIR_RIGHT) { walk_right(g); return; }
+    if ((dirs & 0xC) == DIR_LEFT)  { walk_left(g);  if (skills_extra_step(g)) walk_left(g);  return; }
+    if ((dirs & 0xC) == DIR_RIGHT) { walk_right(g); if (skills_extra_step(g)) walk_right(g); return; }
     ice_slide_start(g);
     if (!g->on_ladder && !g->crouching) g->hero_anim = 0x80;
 }
@@ -1068,8 +1069,9 @@ static void frame_7094(Game *g)
     /* 70D9: the potion's +8 LIFE a frame, right after the 70D4 draw and before
      * the 717F boundary (it used to run after it, one frame late: #63) */
     if (!g->hero_dead && g->hp_regen_pending) {
+        unsigned cap = skills_hp_cap(g);
         g->hp_regen_pending--; g->hp += 8;                              /* 70E7 / 70EB */
-        if (g->hp > g->max_hp) { g->hp = g->max_hp; g->hp_regen_pending = 0; }   /* 70F3..70FF */
+        if (g->hp > cap) { g->hp = (uint16_t)cap; g->hp_regen_pending = 0; }   /* 70F3..70FF */
         SFX_SET(g->sfx_request, 0x13);                                          /* 7105 */
     }
     cell_anim(g);                                                       /* 710F [3000]: gfmcga 302C's 315C hook */
@@ -1089,7 +1091,18 @@ static void frame_7094(Game *g)
     if (g->hp == 0) { death_begin(g); return; }                         /* 718C: jmp 98FC */
     if (++g->regen_tick >= 0x10) {                                      /* 719E */
         g->regen_tick = 0;
-        if (g->hp < g->max_hp) g->hp += 2;     /* 71B1 cmp/jnc, 71B7 add ax,2: no clamp, max_hp-1 -> max_hp+1 */
+        if (!skills_rules_on()) {
+            if (g->hp < g->max_hp) g->hp += 2; /* 71B1 cmp/jnc, 71B7 add ax,2: no clamp, max_hp-1 -> max_hp+1 */
+        } else {
+            unsigned cap = skills_hp_cap(g);
+            if (g->hp < cap) g->hp += 2;
+            unsigned extra = skills_regen_bonus();
+            if (extra && g->hp < cap) {
+                if ((unsigned)g->hp + extra > cap) g->hp = (uint16_t)cap;
+                else g->hp = (uint16_t)(g->hp + extra);
+            }
+            skills_regen_magic(g);
+        }
     }
     if (g->post_boss_pending) { post_boss_transition(g); return; }       /* 71C2 -> 72F1 */
     boss_rewards(g);                                                     /* 71CC */

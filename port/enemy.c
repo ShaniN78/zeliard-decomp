@@ -8,6 +8,7 @@
 #include "sar.h"
 #include "player.h"      /* P_GLORY_CREST */
 #include "monsters_ext.h"
+#include "skills.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -133,11 +134,14 @@ void enemy_dying(Game *g, MapObj *o)
  * the 3x3 hero). */
 static int hero_overlaps_item(const Game *g, const MapObj *o)
 {
+    int pad = skills_magnet_pad();          /* 0 unless Almas Magnet or a magnet charm is on */
     uint8_t hr = (uint8_t)((g->hero_scr_row + g->scroll_row) & 0x3F);
     int hc = g->hero_scr_col + 4;
-    if ((uint8_t)((hr - o->row + 2) & 0x3F) > 3) return 0;
-    int dc = hc - (int)o->rcol + 2;
-    return dc >= 0 && dc <= 3;
+    int slack = 2 + pad;
+    int span = 3 + 2 * pad;
+    if ((uint8_t)((hr - o->row + slack) & 0x3F) > (unsigned)span) return 0;
+    int dc = hc - (int)o->rcol + slack;
+    return dc >= 0 && dc <= span;
 }
 
 /* 0x9190  the touch test every pickable state runs: no pickup while [E8]
@@ -287,7 +291,7 @@ void item_update(Game *g, MapObj *o)
         static const int msg[7] = {MSG_GOLD50, MSG_GOLD100, MSG_BOX_EMPTY, MSG_GOLD500,
                                    MSG_GOLD1000, MSG_GLORY_CREST, MSG_ENCHANT_SWORD};
         game_message_idx(g, msg[i]);                                   /* 9A1E table */
-        if (box[i]) gold_add(g, box[i]);                                /* 916B */
+        if (box[i]) gold_add(g, skills_bonus_purse(box[i]));            /* 916B */
         if (i == 5) g->page[P_GLORY_CREST] = 0xFF;                      /* 8F7D */
         if (i == 6) g->sword = 6;   /* 8F8F, then 8F94/8FA2 reload the blade's
                                      * cells; the port picks those from g->sword
@@ -306,7 +310,7 @@ void item_update(Game *g, MapObj *o)
          * own text for its 32 frames (the port used to overwrite it). */
         int lo = o->type & 0x0F;                                        /* 8FC0 */
         unsigned n = lo == 4 ? 1u : lo == 5 ? 10u : 100u;
-        almas_add(g, n); SFX_SET(g->sfx_request, 0x10);                         /* 8FCC/8FD9/8FE2 -> 917C */
+        almas_add(g, skills_bonus_purse(n)); SFX_SET(g->sfx_request, 0x10);     /* 8FCC/8FD9/8FE2 -> 917C */
         enemy_remove(g, o);
         return; }
     /* 8FE8/8FF8 both go through 90D3, which sets sound **0x11**; the treasure

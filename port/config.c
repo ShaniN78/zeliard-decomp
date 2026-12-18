@@ -26,7 +26,7 @@ void config_init(Config *c)
     c->fix_feather = -1;
     c->fast_talk = -1;
     c->legend_hide = -1;
-    c->hud_exp = c->character_page = c->town_bounties = -1;
+    c->hud_exp = c->character_page = c->town_bounties = c->rpg_skills = c->rpg_charms = -1;
     c->action_combat = c->action_stamina = c->action_dodge = -1;
     c->action_parry = c->action_styles = c->action_crouch = -1;
     c->speed = c->modern_ui = c->modern_controls = -1;
@@ -109,6 +109,8 @@ int config_set(Config *c, const char *key, const char *val)
     if (!strcmp(key, "shield_parry"))   { int v; if (!parse_bool(val, &v)) return 0; c->action_parry = v; return 1; }
     if (!strcmp(key, "attack_styles"))  { int v; if (!parse_bool(val, &v)) return 0; c->action_styles = v; return 1; }
     if (!strcmp(key, "crouch_upgrade")) { int v; if (!parse_bool(val, &v)) return 0; c->action_crouch = v; return 1; }
+    if (!strcmp(key, "rpg_skills"))     { int v; if (!parse_bool(val, &v)) return 0; c->rpg_skills = v; return 1; }
+    if (!strcmp(key, "rpg_charms"))     { int v; if (!parse_bool(val, &v)) return 0; c->rpg_charms = v; return 1; }
     if (!strcmp(key, "modern_ui"))      { int v; if (!parse_bool(val, &v)) return 0; c->modern_ui = v; return 1; }
     if (!strcmp(key, "modern_controls")) { int v; if (!parse_bool(val, &v)) return 0; c->modern_controls = v; return 1; }   /* #154 */
     if (!strcmp(key, "speed"))          { int v; if (!parse_int(val, &v) || v < 1 || v > 10) return 0; c->speed = v; return 1; }   /* FF33, as --speed (#145) */
@@ -234,6 +236,8 @@ void config_render(const Config *c, char *out, size_t n)
     if (c->action_parry >= 0) EMIT("shield_parry=%s\n", c->action_parry ? "on" : "off");
     if (c->action_styles >= 0) EMIT("attack_styles=%s\n", c->action_styles ? "on" : "off");
     if (c->action_crouch >= 0) EMIT("crouch_upgrade=%s\n", c->action_crouch ? "on" : "off");
+    if (c->rpg_skills >= 0) EMIT("rpg_skills=%s\n", c->rpg_skills ? "on" : "off");
+    if (c->rpg_charms >= 0) EMIT("rpg_charms=%s\n", c->rpg_charms ? "on" : "off");
     if (c->speed >= 1)  EMIT("speed=%d\n", c->speed);
     if (c->video[0])    EMIT("video=%s\n", c->video);
     if (c->filter[0])   EMIT("filter=%s\n", c->filter);

@@ -94,6 +94,21 @@ void rpg_tick(RpgSide *s, int speed)
     if ((s->frames & 255u) == 0) rpg_side_save(s);
 }
 
+void rpg_features_tick(RpgSide *s, const Game *g, int speed, int page_on)
+{
+    if (!s) return;
+    if (page_on && s->track) rpg_tick(s, speed);
+    if (!g || (!s->skills.active && !s->charms.active)) return;
+    if (s->skills.active) {
+        uint16_t before = s->skills.banked;
+        skills_sync_level(&s->skills, g->level);
+        skills_note_place(g->cur_map);
+        if (s->skills.banked != before) s->dirty = 1;
+    }
+    if ((++s->skills.pulse & 63u) == 0 && (s->dirty || s->skills.dirty || s->charms.dirty))
+        rpg_side_save(s);
+}
+
 /* docs/ENEMIES.md class names.  A NULL class is the lower half of a tall
  * sprite or an unused slot; it is shown only if a kill was actually counted. */
 static const char *const BEAST[RPG_CAVERNS][RPG_CLASSES] = {
@@ -155,6 +170,9 @@ int rpg_side_load(RpgSide *s)
         else if (sscanf(line, "k %u %u %u", &a, &b, &c) == 3 &&
                  a >= 1 && a <= RPG_CAVERNS && b < RPG_CLASSES)
             s->kills[a - 1][b] = c;
+        else if (sscanf(line, "build %u", &a) == 1) s->file_build = a;
+        else if (skills_side_parse(&s->skills, line)) { /* consumed */ }
+        else if (charms_side_parse(&s->charms, line)) { /* consumed */ }
     }
     fclose(f);
     s->dirty = 0;
@@ -176,6 +194,11 @@ int rpg_side_save(const RpgSide *s)
         for (int k = 0; k < RPG_CLASSES; k++)
             if (s->kills[c][k])
                 fprintf(f, "k %d %d %u\n", c + 1, k, s->kills[c][k]);
+    if (skills_side_used(&s->skills) || charms_side_used(&s->charms)) {
+        fprintf(f, "build 2\n");
+        skills_side_write(f, &s->skills);
+        charms_side_write(f, &s->charms);
+    }
     if (fclose(f)) { remove(tmp); return -1; }
     if (rename(tmp, s->path)) { remove(tmp); return -1; }
     return 0;
@@ -509,6 +532,60 @@ static void draw_page(uint8_t *px, int w, int h, int scale, const Game *g, const
     }
 }
 
+void rpg_canvas_fill(const RpgCanvas *c, int x, int y, int rw, int rh, int r, int g, int b, int a)
+{
+    if (!c || !c->px) return;
+    int sc = c->scale > 0 ? c->scale : 1;
+    fill_rect(c->px, c->w, c->h, x * sc, y * sc, rw * sc, rh * sc, r, g, b, a);
+}
+
+void rpg_canvas_stroke(const RpgCanvas *c, int x, int y, int rw, int rh, int t, int r, int g, int b)
+{
+    if (!c || !c->px) return;
+    int sc = c->scale > 0 ? c->scale : 1;
+    stroke_rect(c->px, c->w, c->h, x * sc, y * sc, rw * sc, rh * sc, t * sc, r, g, b);
+}
+
+int rpg_canvas_text(const RpgCanvas *c, int sx, int sy, const char *s, int r, int g, int b)
+{
+    if (!c || !c->px) return 0;
+    int sc = c->scale > 0 ? c->scale : 1;
+    return draw_text(c->px, c->w, c->h, sc, sx, sy, s, r, g, b);
+}
+
+int rpg_canvas_text_fit(const RpgCanvas *c, int sx, int sy, int max_w, const char *s, int r, int g, int b)
+{
+    char buf[96];
+    int n = 0, w = 0;
+    if (!s) s = "";
+    if (max_w < 6) return 0;
+    for (; s[n] && n < (int)sizeof buf - 1; n++) {
+        int adv = s[n] == ' ' ? 4 : 6;
+        if (w + adv > max_w) break;
+        buf[n] = s[n];
+        w += adv;
+    }
+    buf[n] = 0;
+    return rpg_canvas_text(c, sx, sy, buf, r, g, b);
+}
+
+int rpg_canvas_text_width(const char *s) { return text_width(s); }
+
+static void draw_tab_hint(uint8_t *px, int w, int h, int scale, int skills_on, int charms_on)
+{
+    int bw = w / (scale > 0 ? scale : 1);
+    int bh = h / (scale > 0 ? scale : 1);
+    int zx, zy, zw, zh;
+    skills_zoom_box(bw, bh, &zx, &zy, &zw, &zh);
+    if (zw < 40 || zh < 16) return;
+    const char *bar = (skills_on && charms_on) ? "1 Overview  2 Skills  3 Charms"
+                    : skills_on ? "1 Overview  2 Skills"
+                    : "1 Overview  2 Charms";
+    int ty = zy + zh - 10;
+    fill_rect(px, w, h, zx * scale, ty * scale, zw * scale, 10 * scale, 10, 14, 24, 230);
+    draw_text(px, w, h, scale, zx + 4, ty + 1, bar, 232, 206, 130);
+}
+
 const uint8_t *rpg_paint(const uint8_t *rgb, int w, int h, const RpgView *v)
 {
     if (!rgb || !v || w <= 0 || h <= 0 || (!v->hud && !v->page)) return rgb;
@@ -524,6 +601,19 @@ const uint8_t *rpg_paint(const uint8_t *rgb, int w, int h, const RpgView *v)
     memcpy(buf, rgb, n);
     int scale = v->scale > 0 ? v->scale : 1;
     if (v->hud && v->g) draw_hud(buf, w, h, scale, v->g);
-    if (v->page && v->g) draw_page(buf, w, h, scale, v->g, v->side);
+    if (v->page && v->g) {
+        int skills_tab = v->skills_on ? 1 : -1;
+        int charms_tab = v->charms_on ? (v->skills_on ? 2 : 1) : -1;
+        RpgCanvas cv = { buf, w, h, scale };
+        if (v->tab == skills_tab && v->side)
+            skills_paint(&cv, &v->side->skills, v->g, v->charms_on);
+        else if (v->tab == charms_tab && v->side)
+            charms_paint(&cv, &v->side->charms, v->g, v->skills_on);
+        else {
+            draw_page(buf, w, h, scale, v->g, v->side);
+            if (v->skills_on || v->charms_on)
+                draw_tab_hint(buf, w, h, scale, v->skills_on, v->charms_on);
+        }
+    }
     return buf;
 }

@@ -5,6 +5,7 @@
  * off path does not touch the RNG, the player page or the hit bytes. */
 #include "extra.h"
 #include "player.h"
+#include "skills.h"
 #include "audio.h"
 #include "hd.h"
 #include "monsters_ext.h"
@@ -609,6 +610,7 @@ void extra_magic_input(Game *g)
         if (g->cast_timer != 4) { if (g->cast_timer >= 6) g->casting = 0; return; }
         if (g->magic_sel > 31 || !sst[g->magic_sel].count) return;
         sst[g->magic_sel].count--;
+        if (skills_after_cast(g)) extra_refund_one(g);
         SFX_SET(g->sfx_request, 0x18);
         g->magic_active = 0xFF;
         cast_spell(g, d);
@@ -719,6 +721,15 @@ static void refill_learned(void)
 {
     for (int id = 8; id <= 31; id++)
         if (sst[id].learned) sst[id].count = sst[id].maxc;
+}
+
+int extra_refund_one(Game *g)
+{
+    if (!enabled || !g || g->magic_sel < 8 || g->magic_sel > 31) return 0;
+    if (!sst[g->magic_sel].learned) return 0;
+    if (sst[g->magic_sel].count >= sst[g->magic_sel].maxc) return 0;
+    sst[g->magic_sel].count++;
+    return 1;
 }
 
 int extra_refill_selected(Game *g)
