@@ -4,6 +4,7 @@
 #include "enemy.h"
 #include "audio.h"
 #include "boss.h"
+#include "bounty.h"
 #include "sar.h"
 #include "player.h"      /* P_GLORY_CREST */
 #include "monsters_ext.h"
@@ -447,7 +448,17 @@ static void enemy_step(Game *g, MapObj *o)
     g->ring[p] = g->under_sprite[idx];                                  /* 8DCA */
     if (!(o->type & 0x11) && (o->flags & 0x10) && idx + 1 < g->nobj)
         g->ring[game_ring_add(g, p, 2 * ring_w(g))] = g->under_sprite[idx + 1];
-    if (!(o->type & 0x18)) { ai_entry(g, o); return; }                  /* 8DF7 */
+    if (!(o->type & 0x18)) {                                            /* 8DF7 */
+        int cls = o->type & 7;
+        int tall_lower = (o->flags & 0x10) && (cls & 1);
+        ai_entry(g, o);
+        /* A live foe that this step marked dying. The lower half of a tall
+         * sprite is flagged with the upper and must not count twice. Off,
+         * bounty_hook_kill returns immediately. */
+        if ((o->type & 0x08) && !tall_lower)
+            bounty_hook_kill(g->map ? g->map->cavern : 0, cls);
+        return;
+    }
     if ((o->type & 0x1F) < 0x10) { enemy_dying(g, o); return; }         /* 8E0B */
     item_update(g, o);                                                  /* 8E10 */
 }
@@ -456,8 +467,12 @@ static void enemy_step(Game *g, MapObj *o)
 void enemies_update(Game *g)
 {
     monsters_ext_frame(g);
-    if (g->boss_map || g->boss_room) { boss_update(g); return; }        /* 8D1D: the boss AI does it all */
-    for (int i = 0; i < g->nobj; i++) {
+    /* A town blessing adds one to the sword term for this pass only, then
+     * puts the byte back so the player page never stores it. */
+    int bumped = bounty_hook_might() && g->attack_bonus < 255;
+    if (bumped) g->attack_bonus++;
+    if (g->boss_map || g->boss_room) boss_update(g);                    /* 8D1D: the boss AI does it all */
+    else for (int i = 0; i < g->nobj; i++) {
         MapObj *o = &g->obj[i];
         g->obj_index = (uint8_t)i;
         o->rcol = 0xFF;
@@ -487,6 +502,7 @@ void enemies_update(Game *g)
             else o->timer++;
         }
     }
+    if (bumped) g->attack_bonus--;
     g->obj_index = (uint8_t)g->nobj;    /* 8DA5 counts every record, so the loop leaves FF4A = the count */
 }
 

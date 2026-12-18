@@ -37,6 +37,7 @@ enum {
     ACT_LEGEND,                                  /* L: the legend / compendium (#149) */
     ACT_JUMP,                                    /* D / pad A: JUMP under Modern controls (#154); unused otherwise */
     ACT_CHARACTER,                               /* Tab: the character page (rpg.h); ignored unless character_page=on */
+    ACT_BOUNTY,                                  /* B: the bounty board (bounty.h); ignored unless town_bounties=on */
     ACT_SAVE1,                                   /* Ctrl+1 .. Ctrl+9 */
     ACT_LOAD1 = ACT_SAVE1 + 9,                   /* Alt+1 .. Alt+9 */
     ACT_COUNT = ACT_LOAD1 + 9
