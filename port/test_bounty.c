@@ -7,6 +7,7 @@
 #include <unistd.h>
 #include "bounty.h"
 #include "config.h"
+#include "dash.h"
 #include "physics.h"
 #include "player.h"
 #include "present.h"
@@ -340,8 +341,7 @@ static void test_paint(void)
     v.toast = 1;
     memcpy(src, keep, (size_t)W * H * 3);
     out = bounty_paint(src, W, H, &v);
-    ck(!changed_outside(keep, out, W, H, cx, cy, cw, ch), "toast stays inside the crop");
-    ck(changed_inside(keep, out, W, cx, cy, cw, ch), "toast is visible");
+    ck(out == src, "the toast is not a playfield banner");
 
     b.toast_left = 0;
     b.in_town = 1;
@@ -349,11 +349,31 @@ static void test_paint(void)
     v.hint = 1;
     memcpy(src, keep, (size_t)W * H * 3);
     out = bounty_paint(src, W, H, &v);
-    ck(!changed_outside(keep, out, W, H, cx, cy, cw, ch), "hint stays inside the crop");
-    ck(changed_inside(keep, out, W, cx, cy, cw, ch), "hint is visible");
+    ck(out == src, "the bounty prompt is not painted on the playfield");
 
     v.hint = 0;
     ck(bounty_paint(src, W, H, &v) == src, "nothing to draw returns the caller's buffer");
+    {
+        DashFlags f;
+        DashPaint paint;
+        DashLayout L;
+        int ow = 0, oh = 0;
+        memset(&f, 0, sizeof f);
+        memset(&paint, 0, sizeof paint);
+        f.scene = DASH_SCENE_OTHER;
+        f.bounty = 1;
+        ck(dash_compose(src, W, H, &f, &paint, &ow, &oh) == src, "intro hides the bounty prompt");
+        f.scene = DASH_SCENE_TOWN;
+        f.hud_exp = f.stamina = f.elemental = f.puzzle = 1;
+        paint.prompt = "[B] Bounty Board";
+        const uint8_t *band = dash_compose(src, W, H, &f, &paint, &ow, &oh);
+        dash_layout(W, H, &f, &L);
+        ck(band != src && dash_layout_clear(&L), "the prompt shares the dashboard without overlap");
+        ck(band[(17 * W + 53) * 3] == 255 && band[(17 * W + 53) * 3 + 2] == 255,
+           "the prompt does not cover the playfield");
+        ck(band[(L.slot[DASH_PROMPT].y * W + L.slot[DASH_PROMPT].x + 4) * 3] != 255,
+           "the prompt is drawn in its dashboard slot");
+    }
     free(src);
     free(keep);
 }

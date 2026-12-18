@@ -45,6 +45,7 @@
 #include "bounty.h"
 #include "monsters_ext.h"
 #include "action.h"
+#include "dash.h"
 #include "sync.h"
 #include "synclife.h"
 #include "syncdlg.h"
@@ -179,6 +180,7 @@ typedef struct {
     FILE    *emit_f;
     char     emit_tok[16];
     unsigned emit_n, emit_count;
+    int      scene;                     /* 0 other (intro, title, shop), 1 cavern/boss, 2 town */
 #ifdef HAVE_SDL
     SDL_Window *win; SDL_Renderer *ren; SDL_Texture *tex;
     SDL_GameController *pad;            /* controller 0, opened on the fly */
@@ -189,7 +191,6 @@ typedef struct {
     int      bg_flush;                  /* Android: finish the frame so the queued background save runs, before SDL blocks us */
     int      esc_edge;                  /* Esc was pressed; what that means is the caller's */
     char     title_base[900];           /* the engine's own title, re-applied when pause flips */
-    int      scene;                     /* what frame_wait is waiting inside: 0 other, 1 cavern (M opens the map), 2 town (M says no map) */
     int      mv_open;                   /* the M-key map viewer is up: frame_wait holds the game (mapview.h) */
     Game    *mv_g;                      /* the cavern it shows, valid while mv_open */
     SDL_Texture *mv_tex;                /* the map raster, built when it opens */
@@ -259,7 +260,8 @@ typedef struct {
     int fc_fresh, lk_armed;
     uint64_t fc_miss_pc;
     int fix_feather;                    /* #150 (opt-in, gameplay): the Kioku Feather goes to the furthest sage met, see game_feather_map */
-    int hud_exp;                        /* ini hud_exp: the EXP chip (off) */
+    int hud_exp;                        /* ini hud_exp: the EXP readout on the classic dashboard (off) */
+    int dash_rows;                      /* opt-in dashboard rows appended to the picture now showing */
     int char_page;                      /* ini character_page: Tab opens the page (off) */
     int rpg_skills;                     /* ini rpg_skills: attributes and the skill tree (off) */
     int rpg_charms;                     /* ini rpg_charms: charm slots and crafting (off) */
@@ -1427,53 +1429,11 @@ static void prompt_hint_draw(App *a)
     mv_text(a, x0, y0, s, msg, 255, 235, 120);
 }
 #endif
-#ifdef HAVE_SDL
-/* Stamina, drawn by present.c into the content rectangle after parallax. */
-static void action_hud_overlay(SDL_Renderer *ren,
-                               int dx, int dy, int dw, int dh,
-                               int sx, int sy, int vw, int vh,
-                               int full_w, int full_h)
-{
-    ActionHud hud;
-    if (!action_hud_query(&hud, full_w, full_h)) return;
-    if (vw <= 0 || vh <= 0 || dw <= 0 || dh <= 0) return;
-    int x = hud.x - sx, y = hud.y - sy;
-    if (x >= vw || y >= vh || x + hud.w <= 0 || y + hud.h <= 0) return;
-    SDL_Rect back = {
-        dx + x * dw / vw,
-        dy + y * dh / vh,
-        hud.w * dw / vw,
-        hud.h * dh / vh
-    };
-    if (back.w < 2) back.w = 2;
-    if (back.h < 2) back.h = 2;
-    int fw = back.w * hud.fill / 100;
-    if (fw < 0) fw = 0;
-    if (fw > back.w) fw = back.w;
-    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
-    SDL_SetRenderDrawColor(ren, hud.br, hud.bg, hud.bb, 210);
-    SDL_RenderFillRect(ren, &back);
-    if (fw > 0) {
-        SDL_Rect fill = back;
-        fill.w = fw;
-        SDL_SetRenderDrawColor(ren, hud.fr, hud.fg, hud.fb, 255);
-        SDL_RenderFillRect(ren, &fill);
-    }
-    for (int i = 0; i < 3; i++) {
-        int pw = back.h > 2 ? back.h : 2;
-        SDL_Rect pip = { back.x + back.w + 2 + i * (pw + 1), back.y, pw, pw };
-        int on = i < hud.pips;
-        SDL_SetRenderDrawColor(ren, on ? 240 : 40, on ? 200 : 44, on ? 80 : 56, on ? 255 : 160);
-        SDL_RenderFillRect(ren, &pip);
-    }
-    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
-}
-#endif
-
 static void present_out(App *a, int sw, int sh, int dump)
 {
     int dw = sw, dh = sh;
     int zoomed = a->zoom == ZOOM_CROP && a->zoomable;
+    present_set_dash_extra(a->dash_rows);
     a->pres_pc = SDL_GetPerformanceCounter();
     a->vis_presents++;
     a->pic_pend = 0;                         /* #155: whatever is in the texture is going out now */
@@ -1510,9 +1470,6 @@ static void present_out(App *a, int sw, int sh, int dump)
         touch_set_speed(&a->touch, SPEED_DIGIT(a->speed));
         touch_set_zoom_lit(&a->touch, a->zoom != ZOOM_NORMAL);
     }
-#ifdef HAVE_SDL
-    present_set_hud(action_hud_overlay);
-#endif
     if (present_render(a->ren, a->tex, sw, sh, dw, dh, a->filter) != 0)
         fprintf(stderr, "[video] present: %s\n", SDL_GetError());
     osd_draw(a);
@@ -2985,9 +2942,16 @@ static const uint8_t *finish_rgb(const App *a, const uint8_t *rgb, int *w, int *
  * the playfield from the picture it is given and would otherwise cover the
  * page. `base_w` is the width before HD / the upscaler, so the type stays on
  * that picture's integer grid. Off, the pointer is unchanged. */
+static int play_scene(const App *a)
+{
+    return a->scene == DASH_SCENE_CAVE || a->scene == DASH_SCENE_TOWN;
+}
+
 static const uint8_t *rpg_on_picture(const App *a, const uint8_t *rgb, int w, int h, int base_w)
 {
-    if ((!a->hud_exp && !a->char_open) || !rgb || w < 1 || h < 1) return rgb;
+    /* The page is a modal on the playfield.  Intro and other non-play pictures
+     * never show it.  The EXP readout is not drawn here. */
+    if (!play_scene(a) || !a->char_open || !rgb || w < 1 || h < 1) return rgb;
     int scale = (base_w > 0 && w >= base_w && w % base_w == 0) ? w / base_w : 1;
     RpgView v;
     v.hud = a->hud_exp;
@@ -3007,7 +2971,8 @@ static const uint8_t *rpg_on_picture(const App *a, const uint8_t *rgb, int w, in
  * Off, the pointer is unchanged. */
 static const uint8_t *bounty_on_picture(const App *a, const uint8_t *rgb, int w, int h, int base_w)
 {
-    if (!a->bounty.enabled || !rgb || w < 1 || h < 1) return rgb;
+    /* The board is a town modal.  The "[B] Bounty Board" prompt is dashboard text. */
+    if (a->scene != DASH_SCENE_TOWN || !a->bounty.enabled || !rgb || w < 1 || h < 1) return rgb;
     int scale = (base_w > 0 && w >= base_w && w % base_w == 0) ? w / base_w : 1;
     BountyView v;
     memset(&v, 0, sizeof v);
@@ -3031,6 +2996,9 @@ static const uint8_t *bounty_on_picture(const App *a, const uint8_t *rgb, int w,
  * zoom=1 crop so the stone frame stays clean.  Off, the pointer is unchanged. */
 static const uint8_t *monsters_on_picture(const App *a, const uint8_t *rgb, int w, int h, int base_w)
 {
+    /* Window intros stay clean.  A headless run never sets scene, and an
+     * explicit --elemental-status on still has to draw its cues. */
+    if (!a->headless && !play_scene(a)) return rgb;
     if (!rgb || w < 1 || h < 1) return rgb;
     int scale = (base_w > 0 && w >= base_w && w % base_w == 0) ? w / base_w : 1;
     int src_h = h / scale;
@@ -3038,6 +3006,67 @@ static const uint8_t *monsters_on_picture(const App *a, const uint8_t *rgb, int 
     present_cue_rect(base_w > 0 ? base_w : w, src_h > 0 ? src_h : h, &zx, &zy, &zw, &zh);
     const uint8_t *p = monsters_ext_paint(rgb, w, h, scale, &a->sh.g, zx, zy, zw, zh);
     return p ? p : rgb;
+}
+
+/* Stamina, EXP, elemental badges and the context prompt, in a band under the
+ * classic panel.  Off, or on any picture that is not cavern/town play, the
+ * pointer and the size are unchanged. */
+static const uint8_t *dash_on_picture(App *a, const uint8_t *rgb, int w, int h, int *ow, int *oh)
+{
+    DashFlags flags;
+    DashPaint paint;
+    ActionHud hud;
+    char prompt[80], key[32];
+    memset(&flags, 0, sizeof flags);
+    memset(&paint, 0, sizeof paint);
+    prompt[0] = key[0] = 0;
+    if (ow) *ow = w;
+    if (oh) *oh = h;
+    if (!a || !rgb || w < 1 || h < 1) return rgb;
+    action_hud_set_scene(a->scene);
+    flags.scene = a->scene;
+    flags.hud_exp = a->hud_exp;
+    flags.stamina = action_hud_query(&hud, w, h);
+    flags.elemental = monsters_ext_status_on();
+    flags.bounty = a->bounty.enabled;
+    flags.puzzle = a->cave_puzzles;
+    if (flags.stamina) {
+        paint.stam_fill = hud.fill;
+        paint.stam_r = hud.fr;
+        paint.stam_g = hud.fg;
+        paint.stam_b = hud.fb;
+        paint.pips = hud.pips;
+    }
+    paint.level = rpg_shown_level(&a->sh.g);
+    paint.exp = a->sh.g.exp;
+    paint.need = rpg_exp_need(&a->sh.g);
+    paint.ready = rpg_sage_ready(&a->sh.g);
+    paint.burn = monsters_ext_hero_status(MX_ST_BURN) > 0;
+    paint.freeze = monsters_ext_hero_status(MX_ST_FREEZE) > 0;
+    paint.shock = monsters_ext_hero_status(MX_ST_SHOCK) > 0;
+    paint.poison = monsters_ext_hero_status(MX_ST_POISON) > 0;
+    if (a->scene == DASH_SCENE_TOWN && a->bounty.enabled && !a->bounty.open
+        && a->bounty.in_town && !a->sh.town.shop && !a->sh.town.status && !a->char_open) {
+        if (a->bounty.toast_left > 0 && a->bounty.toast[0])
+            snprintf(prompt, sizeof prompt, "%s", a->bounty.toast);
+        else {
+#ifdef HAVE_SDL
+            input_describe(&a->in, ACT_BOUNTY, 1, key, sizeof key);
+#endif
+            snprintf(prompt, sizeof prompt, "[%s] Bounty Board", key[0] ? key : "B");
+        }
+    } else if (a->scene == DASH_SCENE_CAVE && a->cave_puzzles && a->pz_paint
+               && !a->pz_ses.open && !a->char_open && a->sh.g.map) {
+        if (puzzle_near(a->sh.g.map->name, game_hero_map_col(&a->sh.g),
+                        game_hero_map_row(&a->sh.g), a->sh.g.map->width, PUZZLE_NEAR) >= 0) {
+#ifdef HAVE_SDL
+            input_describe(&a->in, ACT_INTERACT, 0, key, sizeof key);
+#endif
+            snprintf(prompt, sizeof prompt, "[%s] Examine", key[0] ? key : "E");
+        }
+    }
+    paint.prompt = prompt[0] ? prompt : NULL;
+    return dash_compose(rgb, w, h, &flags, &paint, ow, oh);
 }
 
 #ifdef HAVE_SDL
@@ -3060,7 +3089,7 @@ static void bounty_pace(App *a, Game *g, int cave)
  * page) and inside the zoom crop, so zoom=1 does not cut the overlay off. */
 static const uint8_t *puzzle_on_picture(const App *a, const uint8_t *rgb, int w, int h, int base_w)
 {
-    if (!a->cave_puzzles || !a->pz_paint || !rgb || w < 1 || h < 1) return rgb;
+    if (a->scene != DASH_SCENE_CAVE || !a->cave_puzzles || !a->pz_paint || !rgb || w < 1 || h < 1) return rgb;
     const Game *g = &a->sh.g;
     if (!g->map) return rgb;
     int scale = (base_w > 0 && w >= base_w && w % base_w == 0) ? w / base_w : 1;
@@ -3089,7 +3118,8 @@ static const uint8_t *puzzle_on_picture(const App *a, const uint8_t *rgb, int w,
  * (only on entering or leaving a wide cavern frame). */
 static void tex_upload(App *a, const uint8_t *rgb, int w, int h)
 {
-    int base_w = w;
+    int base_w = w, dw, dh;
+    present_set_dash_extra(0);          /* cues and modals use the classic crop; the band is added after them */
     rgb = finish_rgb(a, rgb, &w, &h);
     {
         const uint8_t *px = parallax_composite(rgb, w, h);
@@ -3099,6 +3129,10 @@ static void tex_upload(App *a, const uint8_t *rgb, int w, int h)
     rgb = monsters_on_picture(a, rgb, w, h, base_w);
     rgb = bounty_on_picture(a, rgb, w, h, base_w);
     rgb = puzzle_on_picture(a, rgb, w, h, base_w);
+    rgb = dash_on_picture(a, rgb, w, h, &dw, &dh);
+    a->dash_rows = dh > h ? dh - h : 0;
+    w = dw;
+    h = dh;
     if (!a->tex || a->tex_w != w || a->tex_h != h) {
         if (a->tex) SDL_DestroyTexture(a->tex);
         a->tex = SDL_CreateTexture(a->ren, SDL_PIXELFORMAT_RGB24, SDL_TEXTUREACCESS_STREAMING, w, h);
@@ -3356,6 +3390,12 @@ static int fb_write_png(App *a, const char *path)
     rgb = rpg_on_picture(a, rgb, vw, vh, base_w);
     rgb = monsters_on_picture(a, rgb, vw, vh, base_w);
     rgb = bounty_on_picture(a, rgb, vw, vh, base_w);
+    {
+        int dw = vw, dh = vh;
+        rgb = dash_on_picture(a, rgb, vw, vh, &dw, &dh);
+        vw = dw;
+        vh = dh;
+    }
     if (png_write_rgb(path, rgb, vw, vh)) { fprintf(stderr, "cannot write %s\n", path); return -1; }
     return 0;
 }
@@ -4770,6 +4810,9 @@ static void town_present(Town *t)
      * would add a second 84 ms, and one that depends on the speed); shop_pace waits for it first */
     const int shop_rt = t->shop && !t->status && !t->dsv_pic && !t->dissolve;
     if (shop_rt) { a->scene = 0; shop_pace(a, t, t->shop->tick_n); }
+    /* The street picture is drawn below, before the wait.  Scene has to be
+     * town play already, or the dashboard (and every other opt-in HUD) misses it. */
+    a->scene = (!t->shop && !t->status && !t->dsv_pic) ? 2 : 0;
     if (!turbo_skip(a)) {
         a->split_now = !shop_rt && !t->status && !t->shop && !t->dsv_pic && !t->dissolve && split_wanted(a, frame_period_ms(a, a->frame_ms));   /* #143 */
         a->fast_pic = shop_rt && fast_phase(a, t) == 1;   /* #155: the printer's boundary picture waits for a refresh too */
@@ -4782,7 +4825,6 @@ static void town_present(Town *t)
         title_paused(a, title);
     }
     static Uint64 next = 0;
-    a->scene = (!t->shop && !t->status && !t->dsv_pic) ? 2 : 0;
     if (shop_rt) { Uint64 nx = SDL_GetPerformanceCounter(); frame_wait_to(a, t->g, &nx, &nx); }   /* events only: the wait was shop_pace */
     else if (t->dsv_pic && a->fast_talk)     /* #148: a dissolve pass ([2040], town or shop) FAST_TALK_MULT times as fast */
         frame_wait_period(a, t->g, &next, frame_period_ms(a, a->frame_ms) / FAST_TALK_MULT);

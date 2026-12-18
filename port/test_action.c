@@ -8,6 +8,7 @@
 #include <string.h>
 #include "action.h"
 #include "config.h"
+#include "dash.h"
 #include "physics.h"
 #include "enemy.h"
 #include "present.h"
@@ -440,12 +441,28 @@ static void t_hud(void)
 {
     enable_master();
     ActionHud hud;
-    ck(action_hud_query(&hud, 320, 200), "the bar is drawn when stamina is on");
-    ck(hud.x >= PRESENT_ZOOM_X && hud.y >= PRESENT_ZOOM_Y &&
-       hud.x + hud.w <= PRESENT_ZOOM_X + PRESENT_ZOOM_W &&
-       hud.y + hud.h <= PRESENT_ZOOM_Y + PRESENT_ZOOM_H,
-       "the bar sits inside the zoom=1 crop");
+    int zx, zy, zw, zh;
+    action_hud_set_scene(DASH_SCENE_OTHER);
+    ck(!action_hud_query(&hud, 320, 200), "intro, title and opening hide the bar");
+    action_hud_set_scene(DASH_SCENE_CAVE);
+    ck(action_hud_query(&hud, 320, 200), "the bar is drawn during cavern play");
+    present_overlay_box(320, 200 + DASH_EXTRA, DASH_EXTRA, &zx, &zy, &zw, &zh);
+    ck(hud.y >= 200 && hud.x >= zx && hud.y >= zy &&
+       hud.x + hud.w <= zx + zw && hud.y + hud.h <= zy + zh,
+       "the bar sits in the dashboard, inside the zoom=1 crop");
     ck(hud.fill == 100, "a full bar reports a full fill");
+    {
+        DashFlags f;
+        DashLayout L;
+        memset(&f, 0, sizeof f);
+        f.scene = DASH_SCENE_CAVE;
+        f.stamina = f.hud_exp = f.elemental = f.bounty = f.puzzle = 1;
+        dash_layout(320, 200, &f, &L);
+        ck(dash_layout_clear(&L), "stamina, EXP, badges and the prompt do not overlap");
+        f.scene = DASH_SCENE_TOWN;
+        dash_layout(384, 200, &f, &L);
+        ck(dash_layout_clear(&L), "the wide town dashboard does not overlap");
+    }
 
     uint8_t *rgb = (uint8_t *)calloc(320 * 200 * 3, 1);
     ck(rgb != NULL, "the picture buffer allocated");
@@ -454,7 +471,7 @@ static void t_hud(void)
     ck(p != rgb, "painting returns a copy");
     int outside = (2 * 320 + 2) * 3;
     ck(p[outside] == 0 && p[outside + 1] == 0 && p[outside + 2] == 0,
-       "pixels outside the crop are left alone");
+       "the playfield corner is left alone");
     int at = (hud.y * 320 + hud.x) * 3;
     ck(p[at] == hud.fr && p[at + 1] == hud.fg && p[at + 2] == hud.fb,
        "the filled part of the bar is the stamina colour");

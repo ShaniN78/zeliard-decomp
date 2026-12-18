@@ -235,6 +235,27 @@ static void t_zoom(void)
     ck(vw == 600 && vy == 0 && vh == 600 * 182 / 224, "portrait top + zoom: width-bound, at the top (%dx%d at %d,%d)", vw, vh, vx, vy);
     present_view(FILTER_SMOOTH, 0, 0, 320, 200, 320, 240, 0, 1, &vx, &vy, &vw, &vh, NULL, NULL, NULL, NULL);
     ck(vw == 0 && vh == 0, "a zero window is empty");
+
+    /* An opt-in dashboard appended under the picture stays in the zoom crop.
+     * With the extra cleared, every crop above is unchanged. */
+    present_set_dash_extra(28);
+    present_zoom_rect(320, 228, &x, &y, &w, &h);
+    ck(x == 48 && y == 14 && w == 224 && h == 214 && y + h == 228,
+       "320x228 with a 28-row band: the crop reaches the new bottom (got %d,%d %dx%d)", x, y, w, h);
+    present_overlay_safe(320, 200, &x, &y, &w, &h);
+    ck(x == 48 && y == 14 && w == 224 && h == 182, "the playfield overlay rect ignores the band");
+    present_zoom_rect(384, 228, &x, &y, &w, &h);
+    ck(x == 48 && y == 14 && w == 288 && h == 214 && y + h == 228,
+       "wide 384x228 keeps the stone sides and the band (got %d,%d %dx%d)", x, y, w, h);
+    present_view(FILTER_SMOOTH, 1000, 700, 320, 228, 320, 240 * 228 / 200, 0, 1,
+                 &vx, &vy, &vw, &vh, &cx, &cy, &cw, &ch);
+    ck(cx == 48 && cy == 14 && cw == 224 && ch == 214, "zoom=1 shows the band in a 4:3 window");
+    present_view(FILTER_SMOOTH, 1000, 700, 320, 228, 320, 228, 0, 0,
+                 &vx, &vy, &vw, &vh, &cx, &cy, &cw, &ch);
+    ck(cw == 320 && ch == 228 && vw > 0 && vh > 0, "zoom=0 aspect 1:1 shows the whole taller picture");
+    present_set_dash_extra(0);
+    present_zoom_rect(320, 200, &x, &y, &w, &h);
+    ck(x == 48 && y == 14 && w == 224 && h == 182, "clearing the band restores the original crop");
 }
 
 #ifdef HAVE_SDL

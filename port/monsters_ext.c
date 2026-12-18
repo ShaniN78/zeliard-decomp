@@ -1080,7 +1080,6 @@ const uint8_t *monsters_ext_paint(const uint8_t *rgb, int w, int h, int scale,
     }
     int need = 0;
     if (ncues) need = 1;
-    if (status_on && (hero_burn || hero_freeze || hero_shock || hero_poison)) need = 1;
     int n = g->nobj < MAX_OBJS ? g->nobj : MAX_OBJS;
     for (int i = 0; !need && i < n; i++) {
         if (slot[i].arch || slot[i].elite || slot[i].burn || slot[i].freeze ||
@@ -1170,17 +1169,6 @@ const uint8_t *monsters_ext_paint(const uint8_t *rgb, int w, int h, int scale,
             put_px(paint_buf, w, h, scale, x + 16, y + 3, ir, ig, ib, clip_x, clip_y, clip_w, clip_h);
             put_px(paint_buf, w, h, scale, x + 18, y + 3, ir, ig, ib, clip_x, clip_y, clip_w, clip_h);
         }
-    }
-
-    if (status_on && (hero_burn || hero_freeze || hero_shock || hero_poison)) {
-        int hx = 48 + (g->hero_scr_col + lo) * 8;
-        int hy = 14 + g->hero_scr_row * 8;
-        int hr = hero_burn ? 255 : hero_freeze ? 140 : hero_shock ? 255 : 80;
-        int hg = hero_burn ? 70 : hero_freeze ? 210 : hero_shock ? 240 : 210;
-        int hb = hero_burn ? 20 : hero_freeze ? 255 : hero_shock ? 60 : 40;
-        for (int k = 0; k < 4; k++)
-            put_px(paint_buf, w, h, scale, hx + 24, hy + k, hr, hg, hb,
-                   clip_x, clip_y, clip_w, clip_h);
     }
 
     for (int i = 0; i < ncues; i++) {

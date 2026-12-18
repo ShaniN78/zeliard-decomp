@@ -79,7 +79,11 @@ typedef struct ActionHud {
     uint8_t br, bg, bb;
 } ActionHud;
 
-/* 0 when the bar is hidden.  Coordinates are for a picture of size sw x sh. */
+/* The bar is drawn only during cavern or town play (scene 1 or 2).  Intro,
+ * the title and every other picture hide it.  action_reset clears the scene. */
+void action_hud_set_scene(int scene);
+/* 0 when the bar is hidden.  Coordinates are the meter inside the classic
+ * dashboard band, in a picture of size sw x sh (taller once that band is on). */
 int action_hud_query(ActionHud *out, int sw, int sh);
 /* Draw the bar on a copy.  Returns `rgb` itself when there is nothing to add,
  * so a disabled run does not touch the picture. */

@@ -97,11 +97,18 @@ static PresentHudFn g_hud;
 void present_set_hud(PresentHudFn fn) { g_hud = fn; }
 #endif
 
+static int g_dash_extra;
+
+void present_set_dash_extra(int rows)
+{
+    g_dash_extra = rows > 0 ? rows : 0;
+}
+
 void present_zoom_rect(int sw, int sh, int *x, int *y, int *w, int *h)
 {
-    /* Same rectangle present_overlay_safe publishes for post-parallax overlays,
-     * so a zoom=1 crop cannot clip the bounty board or its toast. */
-    present_overlay_safe(sw, sh, x, y, w, h);
+    /* With no dashboard band this is present_overlay_safe.  A band that was
+     * appended under the picture stays inside the crop; the playfield does not move. */
+    present_overlay_box(sw, sh, g_dash_extra, x, y, w, h);
 }
 
 void present_overlay_rect(int sw, int sh, int *x, int *y, int *w, int *h)

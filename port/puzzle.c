@@ -1038,12 +1038,7 @@ const uint8_t *puzzle_paint(const uint8_t *rgb, int w, int h, const PuzzleView *
         int dr = puzzle_dist(v->hero_row, SHRINES[i].row, 64);
         if ((dc > dr ? dc : dr) <= PUZZLE_MARK) draw_marker(buf, w, h, v, i);
     }
-    if (near >= 0) {
-        char line[32];
-        const char *key = v->key_name && v->key_name[0] ? v->key_name : "E";
-        snprintf(line, sizeof line, "[%.8s] EXAMINE", key);
-        draw_text(buf, w, h, v->vx + 6, v->vy + 4, line, 1, 236, 210, 120,
-                  v->vx, v->vy, v->vw, v->vh);
-    }
+    /* "[E] Examine" is a dashboard prompt, not a playfield overlay. */
+    (void)near;
     return buf;
 }
