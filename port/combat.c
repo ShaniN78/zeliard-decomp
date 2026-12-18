@@ -7,6 +7,7 @@
 #include "rpg.h"
 #include "extra.h"
 #include "monsters_ext.h"
+#include "action.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -138,6 +139,7 @@ void enemy_take_damage(Game *g, MapObj *o)
 {
     uint8_t src = (uint8_t)(o->hit & 0x1F);
     uint8_t d = damage_for_source(g, src);
+    d = action_adjust_damage(g, o, d);                       /* unchanged when action styles are off */
     d = (uint8_t)monsters_ext_adjust_damage(g, o, src, d);   /* raw d when elemental status is off */
     monsters_ext_on_hit(g, o, src, d);
     if (o->hp > d) { o->hp = (uint8_t)(o->hp - d); SFX_SET(g->sfx_request, 6); return; }
@@ -264,6 +266,7 @@ void sword_advance(Game *g)
 void sword_input(Game *g)
 {
     if (monsters_ext_hero_halt(g)) return;   /* shock stun or a freeze tick; 0 when elemental status is off */
+    if (action_sword_input(g)) return;       /* styles / a roll own the press */
     if (!g->sword) return;
     if ((g->buttons & 1) && g->vstate != V_GROUND && !g->conveyor && (g->dirs & DIR_DOWN)) {   /* 6E45 */
         g->attack_type = 2; g->attack_var = 2;
@@ -319,6 +322,7 @@ void sword_apply(Game *g)
         o->hit = (uint8_t)((o->hit & 0xE0) | 0x40 | 1);
         extra_on_sword_hit(g);                  /* Dawn's leech; no-op for the original six */
     }
+    action_after_blade(g);
 }
 
 /* ---------------------------------------------------------- contact damage */
@@ -356,6 +360,12 @@ static int contact_scan(Game *g, int *p, int rows)
 void hero_enemy_contact(Game *g)
 {
     if (g->boss_map && g->boss_cutscene) return;
+    if (action_iframes(g)) {
+        g->contact_damage = 0;
+        g->hit_side[0] = g->hit_side[1] = g->hit_side[2] = g->hit_side[3] = 0;
+        g->hero_hit = g->hero_hit_flash = 0;
+        return;
+    }
     g->contact_damage = 0;
     int rows = 3;
     int s = game_hero_cell(g) - 1;
@@ -369,11 +379,13 @@ void hero_enemy_contact(Game *g)
         }
         g->hit_side[i] = (uint8_t)(hit ? 0xFF : 0);
         if (!g->hit_side[i] || g->hero_dead) continue;
+        if (action_parry_contact(g)) { g->hit_side[i] = 0; continue; }
+        unsigned dmg = action_guard_damage(g, g->contact_damage);
+        dmg = monsters_ext_scale_contact(g, dmg);                       /* unchanged when elemental status is off */
         int facing_left = (g->hero_flags & FACE_LEFT) != 0;
         int shielded = i < 2 ? facing_left : !facing_left;              /* 75BA / 75CE */
-        unsigned dealt = monsters_ext_scale_contact(g, g->contact_damage);
-        if (shielded) hero_damage_shielded(g, dealt);
-        else { hero_damage(g, dealt); SFX_SET(g->sfx_request, 9); }
+        if (shielded) hero_damage_shielded(g, dmg);
+        else { hero_damage(g, dmg); SFX_SET(g->sfx_request, 9); }
     }
     g->hero_hit = g->hero_hit_flash =
         (uint8_t)(g->hit_side[0] | g->hit_side[1] | g->hit_side[2] | g->hit_side[3]);

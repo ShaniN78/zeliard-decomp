@@ -43,6 +43,7 @@
 #include "extra.h"
 #include "bounty.h"
 #include "monsters_ext.h"
+#include "action.h"
 #include "sync.h"
 #include "synclife.h"
 #include "syncdlg.h"
@@ -1411,6 +1412,49 @@ static void prompt_hint_draw(App *a)
     mv_text(a, x0, y0, s, msg, 255, 235, 120);
 }
 #endif
+#ifdef HAVE_SDL
+/* Stamina, drawn by present.c into the content rectangle after parallax. */
+static void action_hud_overlay(SDL_Renderer *ren,
+                               int dx, int dy, int dw, int dh,
+                               int sx, int sy, int vw, int vh,
+                               int full_w, int full_h)
+{
+    ActionHud hud;
+    if (!action_hud_query(&hud, full_w, full_h)) return;
+    if (vw <= 0 || vh <= 0 || dw <= 0 || dh <= 0) return;
+    int x = hud.x - sx, y = hud.y - sy;
+    if (x >= vw || y >= vh || x + hud.w <= 0 || y + hud.h <= 0) return;
+    SDL_Rect back = {
+        dx + x * dw / vw,
+        dy + y * dh / vh,
+        hud.w * dw / vw,
+        hud.h * dh / vh
+    };
+    if (back.w < 2) back.w = 2;
+    if (back.h < 2) back.h = 2;
+    int fw = back.w * hud.fill / 100;
+    if (fw < 0) fw = 0;
+    if (fw > back.w) fw = back.w;
+    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(ren, hud.br, hud.bg, hud.bb, 210);
+    SDL_RenderFillRect(ren, &back);
+    if (fw > 0) {
+        SDL_Rect fill = back;
+        fill.w = fw;
+        SDL_SetRenderDrawColor(ren, hud.fr, hud.fg, hud.fb, 255);
+        SDL_RenderFillRect(ren, &fill);
+    }
+    for (int i = 0; i < 3; i++) {
+        int pw = back.h > 2 ? back.h : 2;
+        SDL_Rect pip = { back.x + back.w + 2 + i * (pw + 1), back.y, pw, pw };
+        int on = i < hud.pips;
+        SDL_SetRenderDrawColor(ren, on ? 240 : 40, on ? 200 : 44, on ? 80 : 56, on ? 255 : 160);
+        SDL_RenderFillRect(ren, &pip);
+    }
+    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
+}
+#endif
+
 static void present_out(App *a, int sw, int sh, int dump)
 {
     int dw = sw, dh = sh;
@@ -1451,6 +1495,9 @@ static void present_out(App *a, int sw, int sh, int dump)
         touch_set_speed(&a->touch, SPEED_DIGIT(a->speed));
         touch_set_zoom_lit(&a->touch, a->zoom != ZOOM_NORMAL);
     }
+#ifdef HAVE_SDL
+    present_set_hud(action_hud_overlay);
+#endif
     if (present_render(a->ren, a->tex, sw, sh, dw, dh, a->filter) != 0)
         fprintf(stderr, "[video] present: %s\n", SDL_GetError());
     osd_draw(a);
@@ -1838,6 +1885,7 @@ static int mh_info(void *ctx, int id, int i, char *label, size_t ln, char *value
         { "Walk left / right", -2 }, { "Jump, climb, door", ACT_UP }, { "Jump (Modern controls)", ACT_JUMP }, { "Crouch, climb down", ACT_DOWN },
         { "Sword", ACT_SWORD }, { "Magic", ACT_MAGIC }, { "Status screen", ACT_MENU }, { "Menu (pause)", ACT_PAUSE },
         { "Combo attack (hold)", ACT_COMBO }, { "Auto-fire (hold)", ACT_AUTOFIRE }, { "Fast-forward (hold)", ACT_TURBO },
+        { "Dodge roll", ACT_ROLL }, { "Shield parry", ACT_PARRY },
         { "Map", ACT_MAP }, { "Legend", ACT_LEGEND }, { "Character", ACT_CHARACTER }, { "Display filter", ACT_FILTER }, { "Zoom", ACT_ZOOM }, { "Widescreen", ACT_WIDE },
         { "Smooth scrolling", ACT_SMOOTH }, { "Fullscreen", ACT_FULLSCREEN }, { "Music on / off", ACT_MUSIC },
         { "Sound effects", ACT_SFX }, { "Quick save", ACT_QUICKSAVE }, { "Quick load", ACT_QUICKLOAD },
@@ -4377,7 +4425,7 @@ static void present(Game *g)
     /* Paused: hand the engine a frame of nothing rather than the keys the
      * player is using to talk to the pause screen. */
     if (a->char_page && !a->paused) rpg_tick(&a->rpg, a->speed > 0 ? a->speed : 5);
-    if (a->paused) { touch_take(&a->touch, NULL); autoatk_reset(&a->atk); g->dirs = 0; g->jump = 0; set_buttons(g, 0); g->menu_key = 0; return; }
+    if (a->paused) { touch_take(&a->touch, NULL); autoatk_reset(&a->atk); g->dirs = 0; g->jump = 0; set_buttons(g, 0); g->menu_key = 0; action_set_buttons(0, 0, 0); return; }
     /* #143: the controls as held now OR tapped since the last step, so a tap shorter than the step is not lost */
     TouchSample ts;
     touch_take(&a->touch, &ts);
@@ -4402,6 +4450,14 @@ static void present(Game *g)
         autoatk_step(&a->atk, swipe, input_key_down(&a->in, ACT_AUTOFIRE, 0, k, combo) || ts.sword, &g->dirs, &b);
     }
     set_buttons(g, b);
+    {
+        int roll = input_key_down(&a->in, ACT_ROLL, 0, k, combo) || input_pad_down(&a->in, ACT_ROLL, a->pad);
+        int parry = input_key_down(&a->in, ACT_PARRY, 0, k, combo) || input_pad_down(&a->in, ACT_PARRY, a->pad);
+        static int roll_was, parry_was;
+        action_set_buttons(roll, roll && !roll_was, parry && !parry_was);
+        roll_was = roll;
+        parry_was = parry;
+    }
     g->menu_key = (uint8_t)(key_menu(a, k, 0) || pad_menu(a));   /* FF18 bit0 */
     lat_log("S %u %02x %02x %d 0", g->frame_no, g->dirs, b, a->turbo);   /* #156 test hook: a cavern step */
     /* test hook (#138): ZEL_LIVE_SCRIPT=TOKENS adds --script-style input to a windowed cavern run, one token-frame a
@@ -5359,6 +5415,12 @@ int main(int argc, char **argv)
             fprintf(stderr, "[monsters] extra_monsters=%s elemental_status=%s remake_difficulty=%s\n",
                     mon ? "on" : "off", elem ? "on" : "off", rem ? "on" : "off");
     }
+    /* Action combat stays off for every headless run (--screenshot, --trace,
+     * the selftest) even if zeliard.ini turned it on.  A window reads the ini. */
+    action_reset();
+    action_apply_config(&cfg, a.headless || a.trace_f != NULL);
+    if (action_enabled())
+        fprintf(stderr, "[action] combat and movement on (action_combat=off restores the original)\n");
     snprintf(g->player_name, sizeof g->player_name, "%s", save_name);    /* FF6C..FF73 */
     if (load_name && player_load_usr(g, sh->dir, load_name) == 0) {      /* town.bin 7592 restore_game */
         /* 7695 leaves the chosen file's name in FF6C (75C6 builds NAME.USR

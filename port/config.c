@@ -27,6 +27,8 @@ void config_init(Config *c)
     c->fast_talk = -1;
     c->legend_hide = -1;
     c->hud_exp = c->character_page = c->town_bounties = -1;
+    c->action_combat = c->action_stamina = c->action_dodge = -1;
+    c->action_parry = c->action_styles = c->action_crouch = -1;
     c->speed = c->modern_ui = c->modern_controls = -1;
     c->speaker = c->volume = -1;
     c->touch_size = c->touch_opacity = c->touch_haptics = c->touch_speed_strip = c->touch_height = -1;
@@ -101,6 +103,12 @@ int config_set(Config *c, const char *key, const char *val)
     if (!strcmp(key, "hud_exp"))        { int v; if (!parse_bool(val, &v)) return 0; c->hud_exp = v; return 1; }
     if (!strcmp(key, "character_page")) { int v; if (!parse_bool(val, &v)) return 0; c->character_page = v; return 1; }
     if (!strcmp(key, "town_bounties"))  { int v; if (!parse_bool(val, &v)) return 0; c->town_bounties = v; return 1; }
+    if (!strcmp(key, "action_combat"))  { int v; if (!parse_bool(val, &v)) return 0; c->action_combat = v; return 1; }
+    if (!strcmp(key, "stamina"))        { int v; if (!parse_bool(val, &v)) return 0; c->action_stamina = v; return 1; }
+    if (!strcmp(key, "dodge_roll"))     { int v; if (!parse_bool(val, &v)) return 0; c->action_dodge = v; return 1; }
+    if (!strcmp(key, "shield_parry"))   { int v; if (!parse_bool(val, &v)) return 0; c->action_parry = v; return 1; }
+    if (!strcmp(key, "attack_styles"))  { int v; if (!parse_bool(val, &v)) return 0; c->action_styles = v; return 1; }
+    if (!strcmp(key, "crouch_upgrade")) { int v; if (!parse_bool(val, &v)) return 0; c->action_crouch = v; return 1; }
     if (!strcmp(key, "modern_ui"))      { int v; if (!parse_bool(val, &v)) return 0; c->modern_ui = v; return 1; }
     if (!strcmp(key, "modern_controls")) { int v; if (!parse_bool(val, &v)) return 0; c->modern_controls = v; return 1; }   /* #154 */
     if (!strcmp(key, "speed"))          { int v; if (!parse_int(val, &v) || v < 1 || v > 10) return 0; c->speed = v; return 1; }   /* FF33, as --speed (#145) */
@@ -220,6 +228,12 @@ void config_render(const Config *c, char *out, size_t n)
     if (c->hud_exp >= 0) EMIT("hud_exp=%s\n", c->hud_exp ? "on" : "off");
     if (c->character_page >= 0) EMIT("character_page=%s\n", c->character_page ? "on" : "off");
     if (c->town_bounties >= 0) EMIT("town_bounties=%s\n", c->town_bounties ? "on" : "off");
+    if (c->action_combat >= 0) EMIT("action_combat=%s\n", c->action_combat ? "on" : "off");
+    if (c->action_stamina >= 0) EMIT("stamina=%s\n", c->action_stamina ? "on" : "off");
+    if (c->action_dodge >= 0) EMIT("dodge_roll=%s\n", c->action_dodge ? "on" : "off");
+    if (c->action_parry >= 0) EMIT("shield_parry=%s\n", c->action_parry ? "on" : "off");
+    if (c->action_styles >= 0) EMIT("attack_styles=%s\n", c->action_styles ? "on" : "off");
+    if (c->action_crouch >= 0) EMIT("crouch_upgrade=%s\n", c->action_crouch ? "on" : "off");
     if (c->speed >= 1)  EMIT("speed=%d\n", c->speed);
     if (c->video[0])    EMIT("video=%s\n", c->video);
     if (c->filter[0])   EMIT("filter=%s\n", c->filter);

@@ -10,6 +10,7 @@
 #include "render.h"
 #include "extra.h"
 #include "monsters_ext.h"
+#include "action.h"
 #include <string.h>
 
 /* ====================================================================== */
@@ -98,6 +99,8 @@ static void shot_move_and_hit(Game *g, Shot *s)
     if (!hit_row) return;
     uint8_t c = (uint8_t)(g->hero_scr_col + 4 + ((g->hero_flags & FACE_LEFT) ? 1 : 0));   /* 84B4 */
     if (s->col != c && s->col != (uint8_t)(c + 1)) return;              /* 84C2 */
+    if (action_iframes(g)) return;                                      /* a roll passes through the shot */
+    if (action_parry_shot(g, s)) return;                                /* reflected or cancelled */
     s->col = 0;                                                         /* 84CD: consumed */
     int d = s->flags & 7;
     if (g->shield && !g->attacking && !g->on_ladder && d != 2 && d != 6) {   /* 84D0 */
@@ -108,7 +111,7 @@ static void shot_move_and_hit(Game *g, Shot *s)
         }
     }
     monsters_ext_arm_bolt(s->script);                                   /* elemental bolt status; ignored for an original shot */
-    hero_damage(g, s->damage);                                          /* 850E */
+    hero_damage(g, action_guard_damage(g, s->damage));                  /* 850E */
     SFX_SET(g->sfx_request, 9);
     g->hero_hit = g->hero_hit_flash = 0xFF;
     if (d == 2 || d == 6)                { g->hit_side[0] = g->hit_side[1] = g->hit_side[2] = g->hit_side[3] = 0xFF; }

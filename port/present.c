@@ -92,6 +92,11 @@ void present_cue_rect(int sw, int sh, int *x, int *y, int *w, int *h)
     present_zoom_rect(sw, sh, x, y, w, h);
 }
 
+#ifdef HAVE_SDL
+static PresentHudFn g_hud;
+void present_set_hud(PresentHudFn fn) { g_hud = fn; }
+#endif
+
 void present_zoom_rect(int sw, int sh, int *x, int *y, int *w, int *h)
 {
     /* Same rectangle present_overlay_safe publishes for post-parallax overlays,
@@ -360,6 +365,14 @@ int present_render(SDL_Renderer *ren, SDL_Texture *src,
         draw_flat(ren, src, sw, sh, &dst, 1, 2, cp);
         break;
     default:                    draw_flat(ren, src, sw, sh, &dst, 0, 0, cp); break;
+    }
+    /* Action-combat stamina.  The texture already has parallax composited.
+     * Drawing into `dst` (the cropped picture when zoom is on) keeps the bar
+     * inside the viewport the player actually sees. */
+    if (g_hud) {
+        int sx = 0, sy = 0, swv = sw, shv = sh;
+        if (cp) { sx = cp->x; sy = cp->y; swv = cp->w; shv = cp->h; }
+        g_hud(ren, dst.x, dst.y, dst.w, dst.h, sx, sy, swv, shv, sw, sh);
     }
     return 0;
 }

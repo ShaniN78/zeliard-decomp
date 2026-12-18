@@ -66,6 +66,15 @@ typedef struct Config {
     int  hud_exp;                       /* EXP chip on the HUD: 0/1; -1 = unset (off) */
     int  character_page;                /* Tab character page: 0/1; -1 = unset (off) */
     int  town_bounties;                 /* bounty board: 0/1; -1 = unset (off). See docs/BOUNTY_QUESTS.md */
+    /* Action combat (docs/ACTION_COMBAT.md).  -1 = unset, which is off.
+     * action_combat is the master switch.  The five overrides follow it when
+     * unset and replace it when set.  Headless runs ignore all of them. */
+    int  action_combat;
+    int  action_stamina;                /* ini: stamina */
+    int  action_dodge;                  /* ini: dodge_roll */
+    int  action_parry;                  /* ini: shield_parry */
+    int  action_styles;                 /* ini: attack_styles */
+    int  action_crouch;                 /* ini: crouch_upgrade */
     int  speed;                         /* the game speed, FF33 1..10 as --speed (F9 digit = 10 - speed); -1 = unset (loader FF33 5, 84.5 ms) */
     char aspect[CONFIG_STR_MAX];        /* 4:3 / 1:1; "" = unset */
     int  music;                         /* F1 state; -1 = unset, 0 = off, 1 = on */
