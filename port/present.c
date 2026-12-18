@@ -104,6 +104,13 @@ void present_zoom_rect(int sw, int sh, int *x, int *y, int *w, int *h)
     present_overlay_safe(sw, sh, x, y, w, h);
 }
 
+void present_overlay_rect(int sw, int sh, int *x, int *y, int *w, int *h)
+{
+    /* Same source rectangle present_render crops when zoom=1. Overlays drawn
+     * after parallax compositing belong in here, or the crop cuts them off. */
+    present_zoom_rect(sw, sh, x, y, w, h);
+}
+
 void present_view(int filter, int win_w, int win_h, int sw, int sh, int dw, int dh,
                   int top, int zoom,
                   int *x, int *y, int *w, int *h,

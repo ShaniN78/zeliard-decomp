@@ -595,7 +595,7 @@ int sync_health(const SyncCtx *c)
     else {
         const char *b = r.body ? (const char *)r.body : "";
         const char *o = strstr(b, "\"ok\"");
-        if (o && (o = strchr(o, ':'))) { while (*++o == ' '); ok = !strncmp(o, "true", 4); }
+        if (o && (o = strchr(o, ':'))) { while (*++o == ' ') {} ok = !strncmp(o, "true", 4); }
         if (!ok) logs("%s answers, but it is not a Zeliard save server", c->base);
     }
     net_resp_free(&r);

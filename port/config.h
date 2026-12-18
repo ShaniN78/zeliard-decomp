@@ -66,6 +66,7 @@ typedef struct Config {
     int  hud_exp;                       /* EXP chip on the HUD: 0/1; -1 = unset (off) */
     int  character_page;                /* Tab character page: 0/1; -1 = unset (off) */
     int  town_bounties;                 /* bounty board: 0/1; -1 = unset (off). See docs/BOUNTY_QUESTS.md */
+    int  cave_puzzles;                  /* full-screen cave shrines: 0/1; -1 = unset (off) */
     /* Action combat (docs/ACTION_COMBAT.md).  -1 = unset, which is off.
      * action_combat is the master switch.  The five overrides follow it when
      * unset and replace it when set.  Headless runs ignore all of them. */

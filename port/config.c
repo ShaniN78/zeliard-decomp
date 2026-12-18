@@ -26,7 +26,7 @@ void config_init(Config *c)
     c->fix_feather = -1;
     c->fast_talk = -1;
     c->legend_hide = -1;
-    c->hud_exp = c->character_page = c->town_bounties = c->rpg_skills = c->rpg_charms = -1;
+    c->hud_exp = c->character_page = c->town_bounties = c->cave_puzzles = c->rpg_skills = c->rpg_charms = -1;
     c->action_combat = c->action_stamina = c->action_dodge = -1;
     c->action_parry = c->action_styles = c->action_crouch = -1;
     c->speed = c->modern_ui = c->modern_controls = -1;
@@ -103,6 +103,7 @@ int config_set(Config *c, const char *key, const char *val)
     if (!strcmp(key, "hud_exp"))        { int v; if (!parse_bool(val, &v)) return 0; c->hud_exp = v; return 1; }
     if (!strcmp(key, "character_page")) { int v; if (!parse_bool(val, &v)) return 0; c->character_page = v; return 1; }
     if (!strcmp(key, "town_bounties"))  { int v; if (!parse_bool(val, &v)) return 0; c->town_bounties = v; return 1; }
+    if (!strcmp(key, "cave_puzzles"))   { int v; if (!parse_bool(val, &v)) return 0; c->cave_puzzles = v; return 1; }
     if (!strcmp(key, "action_combat"))  { int v; if (!parse_bool(val, &v)) return 0; c->action_combat = v; return 1; }
     if (!strcmp(key, "stamina"))        { int v; if (!parse_bool(val, &v)) return 0; c->action_stamina = v; return 1; }
     if (!strcmp(key, "dodge_roll"))     { int v; if (!parse_bool(val, &v)) return 0; c->action_dodge = v; return 1; }
@@ -230,6 +231,7 @@ void config_render(const Config *c, char *out, size_t n)
     if (c->hud_exp >= 0) EMIT("hud_exp=%s\n", c->hud_exp ? "on" : "off");
     if (c->character_page >= 0) EMIT("character_page=%s\n", c->character_page ? "on" : "off");
     if (c->town_bounties >= 0) EMIT("town_bounties=%s\n", c->town_bounties ? "on" : "off");
+    if (c->cave_puzzles >= 0) EMIT("cave_puzzles=%s\n", c->cave_puzzles ? "on" : "off");
     if (c->action_combat >= 0) EMIT("action_combat=%s\n", c->action_combat ? "on" : "off");
     if (c->action_stamina >= 0) EMIT("stamina=%s\n", c->action_stamina ? "on" : "off");
     if (c->action_dodge >= 0) EMIT("dodge_roll=%s\n", c->action_dodge ? "on" : "off");

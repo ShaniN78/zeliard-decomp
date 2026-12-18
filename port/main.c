@@ -40,6 +40,7 @@
 #include "prompt.h"
 #include "config.h"
 #include "rpg.h"
+#include "puzzle.h"
 #include "extra.h"
 #include "bounty.h"
 #include "monsters_ext.h"
@@ -263,6 +264,11 @@ typedef struct {
     int rpg_skills;                     /* ini rpg_skills: attributes and the skill tree (off) */
     int rpg_charms;                     /* ini rpg_charms: charm slots and crafting (off) */
     int char_tab;                       /* 0 overview, 1 skills or charms, 2 charms when both are on */
+    int cave_puzzles;                   /* ini cave_puzzles: shrine overlays (off) */
+    PuzzleSide pz;
+    PuzzleSession pz_ses;
+    int pz_paint;                       /* this picture is a plain cavern: markers may draw */
+    int pz_swallow;                     /* the frame the overlay closed: do not feed those keys to the cave */
     int char_open;                      /* the page is up */
     int char_held;                      /* this open is what paused the game */
     int char_dirty;                     /* the held picture needs the page drawn on */
@@ -932,7 +938,6 @@ static void mv_draw(App *a)
     Game *g = a->mv_g;
     const Map *m = g->map;
     int s = mv_scale(a, ow);
-    int top = 12 * s;
 
     /* the legend: what this map has, in priority order; as many as fit on up to two lines */
     MapViewLayout L;
@@ -1922,7 +1927,7 @@ static int mh_info(void *ctx, int id, int i, char *label, size_t ln, char *value
         { "Sword", ACT_SWORD }, { "Magic", ACT_MAGIC }, { "Status screen", ACT_MENU }, { "Menu (pause)", ACT_PAUSE },
         { "Combo attack (hold)", ACT_COMBO }, { "Auto-fire (hold)", ACT_AUTOFIRE }, { "Fast-forward (hold)", ACT_TURBO },
         { "Dodge roll", ACT_ROLL }, { "Shield parry", ACT_PARRY },
-        { "Map", ACT_MAP }, { "Legend", ACT_LEGEND }, { "Character", ACT_CHARACTER }, { "Display filter", ACT_FILTER }, { "Zoom", ACT_ZOOM }, { "Widescreen", ACT_WIDE },
+        { "Map", ACT_MAP }, { "Legend", ACT_LEGEND }, { "Character", ACT_CHARACTER }, { "Examine shrine", ACT_INTERACT }, { "Display filter", ACT_FILTER }, { "Zoom", ACT_ZOOM }, { "Widescreen", ACT_WIDE },
         { "Smooth scrolling", ACT_SMOOTH }, { "Fullscreen", ACT_FULLSCREEN }, { "Music on / off", ACT_MUSIC },
         { "Sound effects", ACT_SFX }, { "Quick save", ACT_QUICKSAVE }, { "Quick load", ACT_QUICKLOAD },
         { "Save slot 1-9", -3 }, { "Load slot 1-9", -4 }, { "Restore game", ACT_RESTORE }, { "Speed", ACT_SPEED },
@@ -2008,6 +2013,85 @@ static int menu_event(App *a, Game *g, const SDL_Event *e)
     return 1;
 }
 #endif
+
+/* Cave shrines. The overlay pauses the cavern by holding frame_wait, the same
+ * way the map viewer does, so the simulation does not advance while it is up. */
+static void pz_wallet_load(PuzzleWallet *w, const Game *g)
+{
+    memset(w, 0, sizeof *w);
+    if (!g) return;
+    w->gold = g->gold;
+    w->almas = g->almas;
+    w->hp = g->hp;
+    w->max_hp = g->max_hp;
+    memcpy(w->magic_count, g->magic_count, 7);
+    memcpy(w->magic_max, g->magic_max, 7);
+    memcpy(w->potions, g->page + P_POTIONS, 5);
+}
+
+static void pz_wallet_store(const PuzzleWallet *w, Game *g)
+{
+    if (!g || !w) return;
+    g->gold = w->gold;
+    g->almas = w->almas;
+    g->hp = w->hp;
+    g->max_hp = w->max_hp;
+    memcpy(g->magic_count, w->magic_count, 7);
+    memcpy(g->magic_max, w->magic_max, 7);
+    memcpy(g->page + P_POTIONS, w->potions, 5);
+}
+
+static void pz_handle(App *a, Game *g, int action)
+{
+    if (action < 0 || !g) return;
+    PuzzleWallet w;
+    pz_wallet_load(&w, g);
+    int rc = puzzle_input(&a->pz_ses, action, &a->pz, &w);
+    pz_wallet_store(&w, g);
+    if (rc == PZ_CLAIMED) puzzle_side_save(&a->pz);
+    if (!a->pz_ses.open) a->pz_swallow = 1;
+}
+
+static int pz_busy(const App *a)
+{
+    return a->rest.state || a->spd.state || a->sync_dlg || a->mv_open || a->paused || shop_text_entry;
+}
+
+static int pz_key_action(const Input *in, const SDL_KeyboardEvent *k)
+{
+    if (input_event_match(in, ACT_UP, k)) return PZ_UP;
+    if (input_event_match(in, ACT_DOWN, k)) return PZ_DOWN;
+    if (input_event_match(in, ACT_LEFT, k)) return PZ_LEFT;
+    if (input_event_match(in, ACT_RIGHT, k)) return PZ_RIGHT;
+    if (input_event_match(in, ACT_PAUSE, k)) return PZ_CANCEL;
+    if (k->keysym.scancode == SDL_SCANCODE_R && !(k->keysym.mod & (KMOD_CTRL | KMOD_ALT | KMOD_GUI)))
+        return PZ_RESET;
+    if (input_event_match(in, ACT_MENU, k) || input_event_match(in, ACT_INTERACT, k)
+        || k->keysym.scancode == SDL_SCANCODE_SPACE)
+        return PZ_CONFIRM;
+    return -1;
+}
+
+static int pz_pad_action(const Input *in, int b)
+{
+    if (b == SDL_CONTROLLER_BUTTON_DPAD_UP) return PZ_UP;
+    if (b == SDL_CONTROLLER_BUTTON_DPAD_DOWN) return PZ_DOWN;
+    if (b == SDL_CONTROLLER_BUTTON_DPAD_LEFT) return PZ_LEFT;
+    if (b == SDL_CONTROLLER_BUTTON_DPAD_RIGHT) return PZ_RIGHT;
+    if (input_pad_event_match(in, ACT_PAUSE, b) || b == SDL_CONTROLLER_BUTTON_B) return PZ_CANCEL;
+    if (b == SDL_CONTROLLER_BUTTON_Y || b == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) return PZ_RESET;
+    if (b == SDL_CONTROLLER_BUTTON_A || input_pad_event_match(in, ACT_INTERACT, b)) return PZ_CONFIRM;
+    return -1;
+}
+
+static void pz_try_open(App *a, Game *g)
+{
+    if (!a->cave_puzzles || a->pz_ses.open || !g || !g->map || a->scene != 1) return;
+    if (g->status || g->tear || g->walk_in || g->hero_dead || g->dsv_pic) return;
+    int id = puzzle_near(g->map->name, game_hero_map_col(g), game_hero_map_row(g),
+                         g->map->width, PUZZLE_NEAR);
+    if (id >= 0) puzzle_open(&a->pz_ses, id, &a->pz);
+}
 
 /* One event pump for both engines.  Returns with a->quit set if the window was
  * closed or the pause screen was answered "quit". */
@@ -2122,6 +2206,17 @@ static void pump_events(App *a, Game *g)
                 }
                 if (shop_text_entry && b == SDL_CONTROLLER_BUTTON_LEFTSHOULDER) { sage_new_name(a); break; }   /* #152: LB = NEW */
             }
+            if (a->cave_puzzles && !pz_busy(a)) {
+                if (a->pz_ses.open) {
+                    int act = pz_pad_action(&a->in, e.cbutton.button);
+                    if (act >= 0) pz_handle(a, g, act);
+                    break;
+                }
+                if (input_pad_event_match(&a->in, ACT_INTERACT, e.cbutton.button)) {
+                    pz_try_open(a, g);
+                    if (a->pz_ses.open) break;
+                }
+            }
             if (a->char_open && (a->rpg_skills || a->rpg_charms)) {
                 int cmd = 0;
                 if (e.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_LEFT) cmd = RPG_CMD_LEFT;
@@ -2158,6 +2253,17 @@ static void pump_events(App *a, Game *g)
             if (a->rest.state || a->spd.state || a->sync_dlg) {
                 if (!e.key.repeat && a->rest_qn < 16) a->rest_q[a->rest_qn++] = (int)e.key.keysym.sym;
                 break;
+            }
+            if (a->cave_puzzles && !pz_busy(a) && a->pz_ses.open) {
+                int act = pz_key_action(&a->in, &e.key);
+                if (act >= 0 && !(e.key.repeat && (act == PZ_CANCEL || act == PZ_RESET)))
+                    pz_handle(a, g, act);
+                break;
+            }
+            if (a->cave_puzzles && !pz_busy(a) && !e.key.repeat
+                && input_event_match(&a->in, ACT_INTERACT, &e.key)) {
+                pz_try_open(a, g);
+                if (a->pz_ses.open) break;
             }
             if (a->mv_open && mv_key(a, &e.key)) break;
             /* Town and cavern both poll here, so Tab opens the page in either. */
@@ -2599,6 +2705,20 @@ static void frame_wait_to(App *a, Game *g, Uint64 *next, Uint64 *stop)
 #ifdef __ANDROID__
         if (a->bg_flush) { a->bg_flush = 0; break; }   /* let this frame end: the background save runs in frame_done */
 #endif
+        if (a->pz_ses.open) {                        /* a shrine overlay holds the cavern: the step does not advance */
+            if (a->quit) { a->pz_ses.open = 0; mv_close(a); break; }
+            a->esc_edge = 0;
+            if (g) puzzle_tick(&a->pz_ses);
+            if (g && a->scene == 1) {
+                int z = a->zoomable;
+                a->zoomable = 1;
+                cavern_draw(a, g, NULL);
+                a->zoomable = z;
+            }
+            SDL_Delay(16);
+            *next = *stop = SDL_GetPerformanceCounter();
+            continue;
+        }
         if (a->mv_open) a->esc_edge = 0;                 /* Esc closed the viewer; it is not a pause */
         if (a->char_open && a->esc_edge) { a->esc_edge = 0; char_close(a); }
         if (a->bounty.open && a->esc_edge) { a->esc_edge = 0; bounty_close(a); }
@@ -2936,6 +3056,35 @@ static void bounty_pace(App *a, Game *g, int cave)
     }
 }
 
+/* Shrine markers and the full-screen puzzle, after parallax (and the character
+ * page) and inside the zoom crop, so zoom=1 does not cut the overlay off. */
+static const uint8_t *puzzle_on_picture(const App *a, const uint8_t *rgb, int w, int h, int base_w)
+{
+    if (!a->cave_puzzles || !a->pz_paint || !rgb || w < 1 || h < 1) return rgb;
+    const Game *g = &a->sh.g;
+    if (!g->map) return rgb;
+    int scale = (base_w > 0 && w >= base_w && w % base_w == 0) ? w / base_w : 1;
+    char keyn[16];
+    input_describe(&a->in, ACT_INTERACT, 0, keyn, sizeof keyn);
+    PuzzleView v;
+    memset(&v, 0, sizeof v);
+    v.enabled = 1;
+    v.session = &a->pz_ses;
+    v.side = &a->pz;
+    v.map = g->map->name;
+    v.map_w = g->map->width;
+    v.hero_col = game_hero_map_col(g);
+    v.hero_row = game_hero_map_row(g);
+    v.hero_sx = g->hero_scr_col - g->wide;
+    v.hero_sy = g->hero_scr_row;
+    v.cell = 8 * (scale > 0 ? scale : 1);
+    v.frame = (int)g->frame_no;
+    present_overlay_rect(w, h, &v.vx, &v.vy, &v.vw, &v.vh);
+    v.key_name = keyn[0] ? keyn : "E";
+    const uint8_t *p = puzzle_paint(rgb, w, h, &v);
+    return p ? p : rgb;
+}
+
 /* Upload a picture of any size to the one streaming texture, re-creating it when the size changes
  * (only on entering or leaving a wide cavern frame). */
 static void tex_upload(App *a, const uint8_t *rgb, int w, int h)
@@ -2949,6 +3098,7 @@ static void tex_upload(App *a, const uint8_t *rgb, int w, int h)
     rgb = rpg_on_picture(a, rgb, w, h, base_w);
     rgb = monsters_on_picture(a, rgb, w, h, base_w);
     rgb = bounty_on_picture(a, rgb, w, h, base_w);
+    rgb = puzzle_on_picture(a, rgb, w, h, base_w);
     if (!a->tex || a->tex_w != w || a->tex_h != h) {
         if (a->tex) SDL_DestroyTexture(a->tex);
         a->tex = SDL_CreateTexture(a->ren, SDL_PIXELFORMAT_RGB24, SDL_TEXTUREACCESS_STREAMING, w, h);
@@ -3301,7 +3451,9 @@ static void restore_modal(App *a, Game *g, Town *t)
             }
         }
 #endif
+#ifdef HAVE_SDL
         int was = r->state;
+#endif
         if (key != RK_NONE) restore_key(r, &a->sh, key, ch);
 #ifdef HAVE_SDL
         if (a->modern_ui && !a->headless && was == RS_CONFIRM && r->state == RS_PICK) prompt_restore_highlight(r);   /* #152: Y typed */
@@ -4203,6 +4355,8 @@ static void parallax_arm_view(const uint8_t *fb, int kind, int scene, const char
 static void cavern_draw(App *a, Game *g, const SmoothOfs *so)
 {
     a->draw_kind = 1;
+    a->pz_paint = (a->cave_puzzles && g->map && !g->status && !g->tear && !g->dsv_pic
+                   && !g->walk_in && !g->encounter_frames && !g->fade_card && !g->dissolve) ? 1 : 0;
     a->sm_drawn_ts = vs_slot(a);
     /* split step: the scenery pass first (not for an in-between smooth picture: the split is off while a step slides) */
     const int rec = a->split == SPLIT_SPRITES && a->disp_ms > 0 && !(so && so->active) && split_scene(g) && split_alloc();
@@ -4274,6 +4428,7 @@ static void cavern_draw(App *a, Game *g, const SmoothOfs *so)
 static void town_draw(App *a, Town *t, const SmoothOfs *so)
 {
     a->draw_kind = 2;
+    a->pz_paint = 0;
     a->sm_drawn_ts = vs_slot(a);
     /* split step (#143): the street's scenery pass first, as in cavern_draw */
     const int plain = a->disp_ms > 0 && !(so && so->active) && !t->status && !t->shop && !t->dsv_pic && !t->dissolve;
@@ -4480,6 +4635,7 @@ static void present(Game *g)
      * player is using to talk to the pause screen. */
     if (!a->paused) rpg_features_tick(&a->rpg, g, a->speed > 0 ? a->speed : 5, char_page_on(a));
     if (a->paused) { touch_take(&a->touch, NULL); autoatk_reset(&a->atk); g->dirs = 0; g->jump = 0; set_buttons(g, 0); g->menu_key = 0; action_set_buttons(0, 0, 0); return; }
+    if (a->pz_swallow) { touch_take(&a->touch, NULL); autoatk_reset(&a->atk); g->dirs = 0; g->jump = 0; set_buttons(g, 0); g->menu_key = 0; action_set_buttons(0, 0, 0); a->pz_swallow = 0; return; }
     /* #143: the controls as held now OR tapped since the last step, so a tap shorter than the step is not lost */
     TouchSample ts;
     touch_take(&a->touch, &ts);
@@ -4734,6 +4890,7 @@ static void config_capture(Config *c, const App *a, const char *dir, int backend
     if (c->town_bounties >= 0 || a->bounty.enabled) c->town_bounties = a->bounty.enabled ? 1 : 0;
     if (c->rpg_skills >= 0 || a->rpg_skills) c->rpg_skills = a->rpg_skills ? 1 : 0;
     if (c->rpg_charms >= 0 || a->rpg_charms) c->rpg_charms = a->rpg_charms ? 1 : 0;
+    if (c->cave_puzzles >= 0 || a->cave_puzzles) c->cave_puzzles = a->cave_puzzles ? 1 : 0;
     c->speed = a->speed;                /* #145: F9, the menu's Speed row and the touch strip's - / + */
     snprintf(c->video, sizeof c->video, "%s", video_mode_name(a->video_next >= 0 ? a->video_next : a->video));   /* #139: a menu pick is for the next start */
     snprintf(c->filter, sizeof c->filter, "%s", present_filter_name(a->filter));
@@ -5134,6 +5291,12 @@ int main(int argc, char **argv)
         if (cfg.character_page >= 0) a.char_page = cfg.character_page;
         if (cfg.rpg_skills > 0) a.rpg_skills = 1;
         if (cfg.rpg_charms > 0) a.rpg_charms = 1;
+        if (cfg.cave_puzzles > 0) {
+            a.cave_puzzles = 1;
+            puzzle_side_init(&a.pz, cfgpath);
+            puzzle_side_load(&a.pz);
+            fprintf(stderr, "[puzzle] cave_puzzles=on shrines=%d\n", puzzle_shrine_count());
+        }
 #ifdef HAVE_SDL
         {
             char rpg_key[64];
@@ -5820,6 +5983,7 @@ int main(int argc, char **argv)
     synclife_finish(&g_sl);             /* #55: wait for a push in flight, then push what is still unsent */
     if (a.rpg.track || a.rpg.skills.active || a.rpg.charms.active) rpg_side_save(&a.rpg);
     if (a.bounty.enabled) bounty_side_save(&a.bounty);
+    if (a.cave_puzzles) puzzle_side_save(&a.pz);
     if (!a.headless) { config_capture(&cfg, &a, sh->dir, audio_backend, dir != NULL || cfg.dir[0] != 0); config_save(&cfg); }
     audio_shutdown();
     shell_free(sh);
