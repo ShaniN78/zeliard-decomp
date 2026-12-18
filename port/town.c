@@ -4,6 +4,7 @@
  * (src/shops.c) and the status screen (select.bin, status.c) run on top of it;
  * the parallax backdrop painters are not implemented.  Hex tags are town.bin addresses; docs/TOWN.md is the spec.  */
 #include "town.h"
+#include "bounty.h"
 #include "hd.h"
 #include "interp.h"
 #include "parallax.h"
@@ -1324,6 +1325,7 @@ int town_npc_screen_col(const Town *t, int i, int *sc)
 
 void town_render(uint8_t *fb, const Town *t)
 {
+    bounty_hook_town(t && t->map ? t->map->index : -1);
     hd_begin();
     hd_set_clip(PF_X, PF_Y, PF_X + PF_W, PF_Y + PF_H);
     /* mole.bin's furniture is painted once and never redrawn (gfx.h); keep it

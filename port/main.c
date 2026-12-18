@@ -41,6 +41,7 @@
 #include "config.h"
 #include "rpg.h"
 #include "extra.h"
+#include "bounty.h"
 #include "monsters_ext.h"
 #include "sync.h"
 #include "synclife.h"
@@ -263,6 +264,10 @@ typedef struct {
     int char_dirty;                     /* the held picture needs the page drawn on */
     int draw_kind;                      /* 1 cavern, 2 town: which picture to redraw */
     RpgSide rpg;
+    Bounty   bounty;                    /* town bounty board; off unless town_bounties=on */
+    int      bounty_held;               /* this open is what paused the game */
+    int      bounty_dirty;              /* the held picture needs the board drawn on */
+    int      bounty_from_menu;          /* opened over the pause menu; closing returns to it */
     int fast_talk;                      /* #148 (opt-in, pacing only): shop text at once, shop waits and dissolves faster, see fast_phase */
     /* #126 the wide (16:10) cavern view, opt-in, presentation only: `wide` is the setting (W), wfb the
      * 384x200 (up to 592x280 at the zoom-out levels) screen it is composed in (render_frame_view + the HUD
@@ -1557,6 +1562,42 @@ static void char_toggle(App *a)
     title_apply(a);
 }
 
+static void bounty_close(App *a)
+{
+    if (!a->bounty.open) return;
+    int held = a->bounty_held;
+    int from_menu = a->bounty_from_menu;
+    bounty_set_open(&a->bounty, 0, 0, -1);
+    a->bounty_held = 0;
+    a->bounty_from_menu = 0;
+    a->bounty_dirty = 1;
+    if (a->bounty.dirty) bounty_side_save(&a->bounty);
+    if (held) a->paused = 0;
+#ifdef ZEL_MENU
+    else if (from_menu) menu_ui_show(&a->menu, &a->menu_host);
+#endif
+    title_apply(a);
+}
+
+static void bounty_toggle(App *a)
+{
+    if (!a->bounty.enabled || shop_text_entry || a->mv_open) return;
+    if (a->rest.state || a->spd.state || a->sync_dlg) return;
+    if (a->bounty.open) { bounty_close(a); return; }
+    int from_menu = 0;
+#ifdef ZEL_MENU
+    if (menu_ui_open(&a->menu)) { menu_ui_hide(&a->menu); from_menu = 1; }
+#endif
+    a->bounty_from_menu = from_menu;
+    int town = a->in_town && a->sh.town.map;
+    int region = town ? bounty_region_for_town(a->sh.town.map->index)
+                      : (a->sh.g.map ? bounty_region_for_cavern(a->sh.g.map->cavern) : -1);
+    bounty_set_open(&a->bounty, 1, town, region);
+    a->bounty_dirty = 1;
+    if (!a->paused) { a->paused = 1; a->bounty_held = 1; }
+    title_apply(a);
+}
+
 #ifdef ZEL_MENU
 /* ------------------------------------------------------- the in-game menu (#139) */
 /* menu.c owns the pages and the navigation, menu_sdl.c the drawing and the events; this is the
@@ -1805,7 +1846,14 @@ static int mh_info(void *ctx, int id, int i, char *label, size_t ln, char *value
     };
     App *a = ctx;
     if (id >= MI_LEG_ITEMS && id <= MI_LEG_ENEMIES) return legend_info(a, id - MI_LEG_ITEMS, i, label, ln, value, vn);
-    if (id != MI_KEYS || i < 0 || i >= (int)(sizeof K / sizeof K[0])) return 0;
+    int nkeys = (int)(sizeof K / sizeof K[0]);
+    if (a->bounty.enabled && id == MI_KEYS && i == nkeys) {
+        snprintf(label, ln, "%s", "Bounty board");
+        input_describe(&a->in, ACT_BOUNTY, 1, value, vn);
+        if (!value[0]) snprintf(value, vn, "(none)");
+        return 1;
+    }
+    if (id != MI_KEYS || i < 0 || i >= nkeys) return 0;
     snprintf(label, ln, "%s", K[i].label);
     char l[64], r[64];
     switch (K[i].act) {
@@ -1893,6 +1941,21 @@ static void pump_events(App *a, Game *g)
     }
 #endif
     while (SDL_PollEvent(&e)) {
+        if (a->bounty.enabled && e.type == SDL_KEYDOWN && !e.key.repeat
+            && !shop_text_entry && !a->mv_open && !a->rest.state && !a->spd.state && !a->sync_dlg
+            && input_event_match(&a->in, ACT_BOUNTY, &e.key)) {
+            bounty_toggle(a);
+            continue;
+        }
+        if (a->bounty.open && e.type == SDL_KEYDOWN && !e.key.repeat) {
+            if (input_event_match(&a->in, ACT_UP, &e.key)) { bounty_move(&a->bounty, -1); a->bounty_dirty = 1; continue; }
+            if (input_event_match(&a->in, ACT_DOWN, &e.key)) { bounty_move(&a->bounty, 1); a->bounty_dirty = 1; continue; }
+            if (input_event_match(&a->in, ACT_MENU, &e.key)) {
+                bounty_cursor_use(&a->bounty, g ? g : &a->sh.g);
+                a->bounty_dirty = 1;
+                continue;
+            }
+        }
 #ifdef ZEL_MENU
         if (menu_event(a, g, &e)) continue;              /* #139: the menu is up and took it */
 #endif
@@ -2439,6 +2502,7 @@ static void frame_wait_to(App *a, Game *g, Uint64 *next, Uint64 *stop)
 #endif
         if (a->mv_open) a->esc_edge = 0;                 /* Esc closed the viewer; it is not a pause */
         if (a->char_open && a->esc_edge) { a->esc_edge = 0; char_close(a); }
+        if (a->bounty.open && a->esc_edge) { a->esc_edge = 0; bounty_close(a); }
 #ifdef ZEL_MENU
         if (a->esc_edge) { a->esc_edge = 0; menu_toggle(a); }     /* #139: Esc / Back / Start open the in-game menu */
 #else
@@ -2455,8 +2519,9 @@ static void frame_wait_to(App *a, Game *g, Uint64 *next, Uint64 *stop)
             continue;
         }
         if (a->paused) {
-            if (a->char_dirty) {
+            if (a->char_dirty || a->bounty_dirty) {
                 a->char_dirty = 0;
+                a->bounty_dirty = 0;
                 a->split_now = 0;
                 if (a->draw_kind == 2) town_draw(a, &a->sh.town, NULL);
                 else if (g) cavern_draw(a, g, NULL);
@@ -2715,9 +2780,33 @@ static const uint8_t *rpg_on_picture(const App *a, const uint8_t *rgb, int w, in
     return p ? p : rgb;
 }
 
-/* Status icons and floating damage.  Drawn after parallax (rpg_on_picture's
- * neighbour) and clipped to the zoom=1 crop so the stone frame stays clean.
+/* Bounty board, town hint and progress toast. Drawn after parallax (callers
+ * do that) and inside the zoom crop, so zoom=1 and parallax=on both keep it.
  * Off, the pointer is unchanged. */
+static const uint8_t *bounty_on_picture(const App *a, const uint8_t *rgb, int w, int h, int base_w)
+{
+    if (!a->bounty.enabled || !rgb || w < 1 || h < 1) return rgb;
+    int scale = (base_w > 0 && w >= base_w && w % base_w == 0) ? w / base_w : 1;
+    BountyView v;
+    memset(&v, 0, sizeof v);
+    v.b = &a->bounty;
+    v.page = a->sh.g.page;
+    v.scale = scale;
+    v.board = a->bounty.open;
+    v.toast = !a->bounty.open;
+    v.hint = !a->bounty.open && a->bounty.in_town && !a->sh.town.shop && !a->sh.town.status && !a->char_open;
+    v.key_name = "B";
+#ifdef HAVE_SDL
+    static char key[32];
+    input_describe(&a->in, ACT_BOUNTY, 1, key, sizeof key);
+    if (key[0]) v.key_name = key;
+#endif
+    const uint8_t *p = bounty_paint(rgb, w, h, &v);
+    return p ? p : rgb;
+}
+
+/* Status icons and floating damage.  Drawn after parallax and clipped to the
+ * zoom=1 crop so the stone frame stays clean.  Off, the pointer is unchanged. */
 static const uint8_t *monsters_on_picture(const App *a, const uint8_t *rgb, int w, int h, int base_w)
 {
     if (!rgb || w < 1 || h < 1) return rgb;
@@ -2730,6 +2819,21 @@ static const uint8_t *monsters_on_picture(const App *a, const uint8_t *rgb, int 
 }
 
 #ifdef HAVE_SDL
+static void bounty_pace(App *a, Game *g, int cave)
+{
+    if (!a->bounty.enabled || !g) return;
+    if (cave && g->map)
+        bounty_observe_cave(&a->bounty, g->map->cavern, g->ai ? g->ai->index : -1,
+                            g->boss_defeated != 0, g->hero_dead != 0,
+                            g->gold, g->almas, game_hero_map_col(g));
+    if (a->paused) return;
+    bounty_tick(&a->bounty);
+    if (bounty_regen_due(&a->bounty) && g->hp < g->max_hp) {
+        g->hp++;
+        player_page_push(g);
+    }
+}
+
 /* Upload a picture of any size to the one streaming texture, re-creating it when the size changes
  * (only on entering or leaving a wide cavern frame). */
 static void tex_upload(App *a, const uint8_t *rgb, int w, int h)
@@ -2742,6 +2846,7 @@ static void tex_upload(App *a, const uint8_t *rgb, int w, int h)
     }
     rgb = rpg_on_picture(a, rgb, w, h, base_w);
     rgb = monsters_on_picture(a, rgb, w, h, base_w);
+    rgb = bounty_on_picture(a, rgb, w, h, base_w);
     if (!a->tex || a->tex_w != w || a->tex_h != h) {
         if (a->tex) SDL_DestroyTexture(a->tex);
         a->tex = SDL_CreateTexture(a->ren, SDL_PIXELFORMAT_RGB24, SDL_TEXTUREACCESS_STREAMING, w, h);
@@ -2799,6 +2904,8 @@ static void usage(void)
         "  --elemental-status on|off  burn, freeze, shock and poison (default off).\n"
         "  --remake-difficulty on|off  harder enemy cadence and boss phases (default off).\n"
         "              See docs/MONSTERS_ELEMENTAL.md.  A headless run stays off unless the flag is on.\n"
+        "  town_bounties=on in zeliard.ini (default off) opens the bounty board with B\n"
+        "              (key.bounty). Headless runs ignore it. See docs/BOUNTY_QUESTS.md.\n"
         "  --jump-height N   rise cap in rows (0..64).  Default is the original 2, or 4 with\n"
         "              Feruza shoes (shoes still double N unless jump_shoes=0).  Conveyor kick\n"
         "              and the ice refill stay at the original cap unless --jump-couple.\n"
@@ -2996,6 +3103,7 @@ static int fb_write_png(App *a, const char *path)
     rgb = finish_rgb(a, rgb, &vw, &vh);
     rgb = rpg_on_picture(a, rgb, vw, vh, base_w);
     rgb = monsters_on_picture(a, rgb, vw, vh, base_w);
+    rgb = bounty_on_picture(a, rgb, vw, vh, base_w);
     if (png_write_rgb(path, rgb, vw, vh)) { fprintf(stderr, "cannot write %s\n", path); return -1; }
     return 0;
 }
@@ -4179,6 +4287,7 @@ static void present(Game *g)
         return;
     }
 #ifdef HAVE_SDL
+    bounty_pace(a, g, 1);
     /* #127 smooth scrolling: this step's slide, from where the previous step had everything.
      * Only a plain cavern frame slides; a menu, a cutscene, a dissolve or fast-forward forgets. */
     SmoothOfs so = {0};
@@ -4359,6 +4468,7 @@ static void town_present(Town *t)
         return;
     }
 #ifdef HAVE_SDL
+    bounty_pace(a, t->g, 0);
     /* #127 smooth scrolling in a town: only the plain street frame slides */
     SmoothOfs so = {0};
     int slide = 0;
@@ -4511,6 +4621,7 @@ static void config_capture(Config *c, const App *a, const char *dir, int backend
     c->legend_hide = a->legend_hide;    /* #149 */
     if (c->hud_exp >= 0 || a->hud_exp) c->hud_exp = a->hud_exp ? 1 : 0;
     if (c->character_page >= 0 || a->char_page) c->character_page = a->char_page ? 1 : 0;
+    if (c->town_bounties >= 0 || a->bounty.enabled) c->town_bounties = a->bounty.enabled ? 1 : 0;
     c->speed = a->speed;                /* #145: F9, the menu's Speed row and the touch strip's - / + */
     snprintf(c->video, sizeof c->video, "%s", video_mode_name(a->video_next >= 0 ? a->video_next : a->video));   /* #139: a menu pick is for the next start */
     snprintf(c->filter, sizeof c->filter, "%s", present_filter_name(a->filter));
@@ -4923,6 +5034,20 @@ int main(int argc, char **argv)
             rpg_side_load(&a.rpg);
             a.rpg.track = 1;
             rpg_bind(&a.rpg);
+        }
+        bounty_init(&a.bounty);
+        if (cfg.town_bounties == 1) {
+            a.bounty.enabled = 1;
+            bounty_side_init(&a.bounty, cfgpath);
+            bounty_side_load(&a.bounty);
+            bounty_bind(&a.bounty);
+#ifdef HAVE_SDL
+            {
+                char bk[64];
+                input_describe(&a.in, ACT_BOUNTY, 1, bk, sizeof bk);
+                fprintf(stderr, "[bounty] on key=%s\n", bk[0] ? bk : "B");
+            }
+#endif
         }
         if (!have_speed) {                      /* unset speed= is the loader's FF33 5, not the old digit-6 default */
             a.speed = cfg.speed >= 1 && cfg.speed <= 10 ? cfg.speed : SPEED_PLAYER_DEFAULT;
@@ -5567,6 +5692,7 @@ int main(int argc, char **argv)
             g->hazard_frames, g->deaths);
     synclife_finish(&g_sl);             /* #55: wait for a push in flight, then push what is still unsent */
     if (a.rpg.track) rpg_side_save(&a.rpg);
+    if (a.bounty.enabled) bounty_side_save(&a.bounty);
     if (!a.headless) { config_capture(&cfg, &a, sh->dir, audio_backend, dir != NULL || cfg.dir[0] != 0); config_save(&cfg); }
     audio_shutdown();
     shell_free(sh);
