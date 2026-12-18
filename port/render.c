@@ -7,6 +7,7 @@
 #include "smooth.h"
 #include "hd.h"
 #include "interp.h"
+#include "parallax.h"
 #include "extra.h"
 #include <string.h>
 
@@ -845,6 +846,9 @@ static void draw_scenery_fixtures(uint8_t *fb, const Game *g, int wx, int wy)
 
 static void render_frame_impl(uint8_t *fb, const Game *g, const HeroGfx *h)
 {
+    /* A full redraw.  The message box, and a modal painted after this returns,
+     * register their interiors; a box from the previous picture does not linger. */
+    parallax_protect_reset();
     v_e = ring_extra(g);
     hd_begin();
     hd_set_clip(v_x, PF_Y, v_x + V_PW, PF_Y + V_PH);

@@ -1325,6 +1325,9 @@ int town_npc_screen_col(const Town *t, int i, int *sc)
 
 void town_render(uint8_t *fb, const Town *t)
 {
+    /* The street is drawn from scratch.  Boxes painted after this (the speech
+     * box at the end, or a modal drawn on top of this frame) register themselves. */
+    parallax_protect_reset();
     bounty_hook_town(t && t->map ? t->map->index : -1);
     hd_begin();
     hd_set_clip(PF_X, PF_Y, PF_X + PF_W, PF_Y + PF_H);

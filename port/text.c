@@ -2,6 +2,7 @@
  * §1.2 and §2.1, src/video_mcga.c).  Everything draws into a plain 320x200
  * index buffer, exactly as the driver draws into A000. */
 #include "text.h"
+#include "parallax.h"
 #include "sar.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -76,6 +77,9 @@ void vid_window(uint8_t *fb, int style, int x4, int y, int w4, int h)
     if (!style) {
         for (int r = 0; r < h; r++)
             for (int c = 0; c < w; c++) px(fb, x + c, y + r, 0);
+        /* Colour 0 is also a parallax sky hole.  This clear is a panel
+         * (a name box, a shop line), so the compositor leaves it black. */
+        parallax_protect_rect(x, y, w, h);
         return;
     }
     uint8_t v = PC88[1];
@@ -83,6 +87,10 @@ void vid_window(uint8_t *fb, int style, int x4, int y, int w4, int h)
     if (ih < 0) ih = 0;
     for (int r = 0; r < ih; r++)                        /* 207C: the interior */
         for (int c = 0; c < w; c++) px(fb, x + c, y + 2 + r, 0);
+    /* The 2 px frame is drawn over the edges below.  What stays 0 is the
+     * interior, inset by those 2 px.  The rounded corners are not painted
+     * and stay whatever was behind the box. */
+    if (w > 4 && ih > 0) parallax_protect_rect(x + 2, y + 2, w - 4, ih);
     for (int i = 2; i <= w - 3; i++) px(fb, x + i, y, v);            /* row 0 */
     for (int i = 1; i <= w - 2; i++) px(fb, x + i, y + 1, v);        /* row 1 */
     for (int r = 0; r < ih; r++) {                                   /* 209A */
@@ -227,6 +235,8 @@ void gt_cursor(uint8_t *fb, int x4, int y, int on)
     for (int r = 0; r < 9; r++)
         for (int c = 0; c < 8; c++)
             px(fb, x + c, y + r, on && (arrow[r] & (0x80 >> c)) ? PC88[2] : 0);
+    /* The slot is opaque: the arrow, and the black around it. */
+    parallax_protect_rect(x, y, 8, 9);
 }
 
 /* [2030] video_mcga 24A3 verbatim: x = x4*4 (+2 when `nudge`), 6-px pitch, the
