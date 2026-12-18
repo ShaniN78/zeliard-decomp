@@ -11,6 +11,7 @@
 #include <SDL.h>
 #endif
 
+#ifdef HAVE_SDL
 static int passed, failed;
 static void ck(int ok, const char *msg)
 {
@@ -19,7 +20,6 @@ static void ck(int ok, const char *msg)
     fprintf(stderr, "FAIL %s\n", msg);
 }
 
-#ifdef HAVE_SDL
 /* The same tail the player appended, including the keys that must not
  * steal the Tab binding. */
 static const char INI[] =

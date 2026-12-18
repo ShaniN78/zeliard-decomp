@@ -40,6 +40,7 @@ enum {
     ACT_BOUNTY,                                  /* B: the bounty board (bounty.h); ignored unless town_bounties=on */
     ACT_ROLL,                                    /* Left Shift: dodge roll (action.h); ignored unless dodge_roll is on */
     ACT_PARRY,                                   /* Q: shield parry (action.h); ignored unless shield_parry is on */
+    ACT_INTERACT,                                /* E / pad Right Stick: examine a cave shrine; ignored unless cave_puzzles=on */
     ACT_SAVE1,                                   /* Ctrl+1 .. Ctrl+9 */
     ACT_LOAD1 = ACT_SAVE1 + 9,                   /* Alt+1 .. Alt+9 */
     ACT_COUNT = ACT_LOAD1 + 9

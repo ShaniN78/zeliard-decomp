@@ -133,6 +133,11 @@ static inline void present_overlay_safe(int sw, int sh, int *x, int *y, int *w, 
 }
 void present_zoom_rect(int sw, int sh, int *x, int *y, int *w, int *h);
 
+/* The rectangle a post-parallax overlay must stay inside so zoom=1 still shows
+ * all of it. It is the same crop present_zoom_rect hands the renderer: the
+ * playfield and the HUD, with the decorative stone frame left outside. */
+void present_overlay_rect(int sw, int sh, int *x, int *y, int *w, int *h);
+
 /* One call that answers "where does the picture go, and which part of the
  * source is it": the content rectangle (as present_content_rect_ex, but of the
  * cropped picture when `zoom`) plus the source rectangle `sx,sy,sw_,sh_` it

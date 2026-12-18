@@ -739,7 +739,7 @@ static void t_menu_split(void)
         MenuLayout L;
         int ww = lay ? 1080 : 1280, wh = lay ? 2400 : 800;
         for (int o = 0; o < 2; o++) {
-            int w = o ? wh : ww, h = o ? ww : wh, x, y, rw, rh, qx, qy, qw, qh, part;
+            int w = o ? wh : ww, h = o ? ww : wh, x, y, rw, rh, qx = 0, qy = 0, qw = 0, qh = 0, part;
             m.cur[0] = sv; m.sub = 0;
             menu_layout(&L, &m, w, h, lay ? MENU_LAYOUT_MOBILE : MENU_LAYOUT_DESKTOP, 0);
             ck(menu_row_rect(&L, sv, &x, &y, &rw, &rh) && menu_quick_rect(&L, sv, &qx, &qy, &qw, &qh), "the Save row and its square are in view");
