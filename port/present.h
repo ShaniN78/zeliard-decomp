@@ -154,6 +154,16 @@ void present_cue_rect(int sw, int sh, int *x, int *y, int *w, int *h);
 #ifdef HAVE_SDL
 struct SDL_Renderer;
 struct SDL_Texture;
+/* Optional HUD drawn after the filtered blit, in the content rectangle.
+ * That rectangle is the zoom=1 crop when zoom is on, so a bar placed inside
+ * it cannot be covered by parallax (already in the texture) or clipped by
+ * the crop.  src_* is the source rectangle actually shown (the crop, or the
+ * whole picture).  NULL draws nothing. */
+typedef void (*PresentHudFn)(struct SDL_Renderer *ren,
+                             int dst_x, int dst_y, int dst_w, int dst_h,
+                             int src_x, int src_y, int src_w, int src_h,
+                             int full_w, int full_h);
+void present_set_hud(PresentHudFn fn);
 /* Blit `src` (a sw x sh texture already filled with this frame) to `ren`
  * through `filter`, into a dw x dh display shape.  Returns 0, or -1 with
  * SDL_GetError() set.  The intermediate render target sharp-bilinear needs is

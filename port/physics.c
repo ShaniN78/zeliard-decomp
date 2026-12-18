@@ -2,6 +2,7 @@
  * the hex tags match fight.c; the ring is addressed with linear indices and the
  * same single wrap the original applies to pointers (6D82/6D8E). */
 #include "physics.h"
+#include "action.h"
 #include "boss.h"
 #include "enemy.h"
 #include "status.h"
@@ -178,7 +179,7 @@ static int try_move_left(Game *g)
     int s = wrap_up(g, tl - ring_w(g)) - 1;
     for (int n = 4; n; n--) {
         int spr; uint8_t t = cell_or_type(g, wrap_up(g, s), &spr);
-        if (spr && (t & 0x80)) return 1;
+        if (spr && (t & 0x80) && !action_phasing(g)) return 1;
         s = wrap_down(g, s + ring_w(g));
     }
     s = tl;
@@ -201,7 +202,7 @@ static int try_move_right(Game *g)
     int s = wrap_up(g, tl - ring_w(g));
     for (int n = 4; n; n--) {
         int spr; uint8_t t = cell_or_type(g, wrap_down(g, s), &spr);
-        if (spr && (t & 0x80)) return 1;
+        if (spr && (t & 0x80) && !action_phasing(g)) return 1;
         s = wrap_down(g, s + ring_w(g));
     }
     s = tl;
@@ -246,7 +247,7 @@ static void walk_left(Game *g)
 {
     g->regen_tick = 0;
     if (!(g->hero_flags & FACE_LEFT)) { turn_around(g); return; }
-    if (g->crouching) return;
+    if (g->crouching) { action_crawl(g, 1); return; }
     if (g->conveyor == 1) { stop_walking(g); return; }
     if (try_move_left(g)) { stop_walking(g); return; }
     g->walk_dir = 2;
@@ -260,7 +261,7 @@ static void walk_right(Game *g)
 {
     g->regen_tick = 0;
     if (g->hero_flags & FACE_LEFT) { turn_around(g); return; }
-    if (g->crouching) return;
+    if (g->crouching) { action_crawl(g, 0); return; }
     if (g->conveyor == 2) { stop_walking(g); return; }
     if (try_move_right(g)) { stop_walking(g); return; }
     g->walk_dir = 1;
@@ -623,6 +624,7 @@ static int modern_dirs(Game *g, uint8_t dirs)
 static void hero_input(Game *g)
 {
     if (monsters_ext_hero_halt(g)) { g->walk_dir = 0; return; }   /* shock stun or a freeze tick; 0 when elemental status is off */
+    if (action_roll_control(g)) return;             /* a dodge roll owns this step */
     g->walk_dir = 0;
     uint8_t dirs = g->dirs;
     if (g->modern_jump) {                             /* #154; off: the original's path, untouched */
@@ -645,6 +647,7 @@ static void hero_input(Game *g)
     uint8_t f = g->hero_flags & FACE_LEFT;
     if (f != g->prev_facing) ice_slide_start(g);
     g->prev_facing = f;
+    action_hold_crouch(g);                              /* no-op unless the crouch upgrade is on */
     if (dirs == DIR_DOWN) down_pressed(g);
     if ((dirs & 0xC) == DIR_LEFT)  { walk_left(g);  return; }
     if ((dirs & 0xC) == DIR_RIGHT) { walk_right(g); return; }
@@ -1255,6 +1258,7 @@ static void death_step(Game *g)
 void game_step(Game *g)
 {
     if (g->step_begin) g->step_begin(g);
+    action_begin_step(g);                           /* no-op unless action combat is on */
     /* the walk-in (7C6E, the door / cave-mouth code) runs before 7D61 restarts the loop at 6042,
      * whose 6078 flashes the encounter card: the walk comes first (#117; the port ran the card's
      * twelve frames over the start of the walk) */

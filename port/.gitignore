@@ -1,6 +1,9 @@
 *.o
 zeliard
 test_physics
+test_action
+test_bounty
+test_monsters_ext
 local.mk
 test_combat
 test_town

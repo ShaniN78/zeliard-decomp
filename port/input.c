@@ -11,7 +11,7 @@ static const char *const ACT_NAMES[ACT_COUNT] = {
     [ACT_SWORD] = "sword", [ACT_MAGIC] = "magic", [ACT_MENU] = "menu", [ACT_PAUSE] = "pause",
     [ACT_FILTER] = "filter", [ACT_FULLSCREEN] = "fullscreen", [ACT_SCREENSHOT] = "screenshot",
     [ACT_MUSIC] = "music", [ACT_SFX] = "sfx",
-    [ACT_QUICKSAVE] = "quicksave", [ACT_QUICKLOAD] = "quickload", [ACT_RESTORE] = "restore", [ACT_SPEED] = "speed", [ACT_TURBO] = "turbo", [ACT_MAP] = "map", [ACT_COMBO] = "combo", [ACT_AUTOFIRE] = "autofire", [ACT_ZOOM] = "zoom", [ACT_SMOOTH] = "smooth", [ACT_WIDE] = "wide", [ACT_LEGEND] = "legend", [ACT_JUMP] = "jump", [ACT_CHARACTER] = "character", [ACT_BOUNTY] = "bounty",
+    [ACT_QUICKSAVE] = "quicksave", [ACT_QUICKLOAD] = "quickload", [ACT_RESTORE] = "restore", [ACT_SPEED] = "speed", [ACT_TURBO] = "turbo", [ACT_MAP] = "map", [ACT_COMBO] = "combo", [ACT_AUTOFIRE] = "autofire", [ACT_ZOOM] = "zoom", [ACT_SMOOTH] = "smooth", [ACT_WIDE] = "wide", [ACT_LEGEND] = "legend", [ACT_JUMP] = "jump", [ACT_CHARACTER] = "character", [ACT_BOUNTY] = "bounty", [ACT_ROLL] = "roll", [ACT_PARRY] = "parry",
     [ACT_SAVE1] = "save1", [ACT_SAVE1 + 1] = "save2", [ACT_SAVE1 + 2] = "save3",
     [ACT_SAVE1 + 3] = "save4", [ACT_SAVE1 + 4] = "save5", [ACT_SAVE1 + 5] = "save6",
     [ACT_SAVE1 + 6] = "save7", [ACT_SAVE1 + 7] = "save8", [ACT_SAVE1 + 8] = "save9",
@@ -85,6 +85,8 @@ static void default_key(KeyBind *b, int act, int town)
     case ACT_JUMP:       kb_set(b, 0, SDL_SCANCODE_D, -1); return;     /* #154: read only under Modern controls */
     case ACT_CHARACTER:  kb_set(b, 0, SDL_SCANCODE_TAB, -1); return;  /* C is magic; Tab opens the page */
     case ACT_BOUNTY:     kb_set(b, 0, SDL_SCANCODE_B, -1); return;    /* bounty board; ignored unless town_bounties=on */
+    case ACT_ROLL:       kb_set(b, 0, SDL_SCANCODE_LSHIFT, SDL_SCANCODE_V, -1); return; /* action combat; V also cycles the filter */
+    case ACT_PARRY:      kb_set(b, 0, SDL_SCANCODE_Q, -1); return;
     case ACT_SCREENSHOT: kb_set(b, 0, SDL_SCANCODE_F12, -1); return;
     case ACT_MUSIC:      kb_set(b, 0, SDL_SCANCODE_F1, -1); return;
     case ACT_SFX:        kb_set(b, 0, SDL_SCANCODE_F2, -1); return;
@@ -133,6 +135,8 @@ static void default_pad(PadBind *b, int act)
 #endif
     case ACT_TURBO: pb_set(b, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, -1); return;
     case ACT_CHARACTER: pb_set(b, SDL_CONTROLLER_BUTTON_LEFTSHOULDER, -1); return;
+    case ACT_ROLL:      pb_set(b, SDL_CONTROLLER_BUTTON_LEFTSTICK, -1); return;
+    case ACT_PARRY:     pb_set(b, SDL_CONTROLLER_BUTTON_RIGHTSTICK, -1); return;
     default: b->n = 0; return;
     }
 }
