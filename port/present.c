@@ -87,6 +87,11 @@ void present_content_rect_ex(int filter, int win_w, int win_h,
 static int g_zoom;
 void present_set_zoom(int on) { g_zoom = on != 0; }
 
+void present_cue_rect(int sw, int sh, int *x, int *y, int *w, int *h)
+{
+    present_zoom_rect(sw, sh, x, y, w, h);
+}
+
 void present_zoom_rect(int sw, int sh, int *x, int *y, int *w, int *h)
 {
     int rx = 0, ry = 0, rw = 0, rh = 0;

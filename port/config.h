@@ -43,6 +43,9 @@ typedef struct Config {
     int  interpolate;                   /* 1 = lerp between logic steps; 0 = draw the settled step; -1 = unset (on, unless frame_rate=original) */
     int  parallax;                      /* 1 = draw hd/parallax layers when a set exists; 0 = keep the original backdrop; -1 = unset (on) */
     int  extra_content;                 /* 1 = extra spells and weapons; 0 = the original set; -1 = unset (on in a window) */
+    int  extra_monsters;                /* 1 = tactical archetypes and elites; 0 = original encounters; -1 = unset (off) */
+    int  elemental_status;              /* 1 = burn/freeze/shock/poison; 0 = off; -1 = unset (off) */
+    int  remake_difficulty;             /* 1 = harder cadence, elites and bosses; 0 = off; -1 = unset (off) */
     int  parallax_sky;                  /* 1 = navy town-tile sky is a hole for the layers; 0 = keep that colour; -1 = unset (on) */
     int  jump_height;                   /* unshod rise cap in rows, 0..64; -1 = the original 2 (4 with Feruza shoes) */
     int  fall_speed;                    /* rows of fall per frame, 1..8; -1 = the original 1 */

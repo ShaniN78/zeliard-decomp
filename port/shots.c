@@ -9,6 +9,7 @@
 #include "audio.h"
 #include "render.h"
 #include "extra.h"
+#include "monsters_ext.h"
 #include <string.h>
 
 /* ====================================================================== */
@@ -106,6 +107,7 @@ static void shot_move_and_hit(Game *g, Shot *s)
             if (shield_row_match(g, d, s->row)) { SFX_SET(g->sfx_request, 0x0A); return; }
         }
     }
+    monsters_ext_arm_bolt(s->script);                                   /* elemental bolt status; ignored for an original shot */
     hero_damage(g, s->damage);                                          /* 850E */
     SFX_SET(g->sfx_request, 9);
     g->hero_hit = g->hero_hit_flash = 0xFF;

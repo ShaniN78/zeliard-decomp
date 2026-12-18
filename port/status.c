@@ -13,6 +13,7 @@
 #include "player.h"
 #include "enemy.h"
 #include "extra.h"
+#include "monsters_ext.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -608,6 +609,7 @@ int status_use_potion(Status *s)
         return s->menu_result;
     default: break;
     }
+    monsters_ext_on_potion(g, s->potion_sel - 1);                            /* antidote; no-op when elemental status is off */
     show_used_box(s);                                                        /* A5DA (pushed A5B4/A2C7) */
     potion_epilogue(s);
     player_page_push(g);

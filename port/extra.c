@@ -7,6 +7,7 @@
 #include "player.h"
 #include "audio.h"
 #include "hd.h"
+#include "monsters_ext.h"
 #include "sar.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -554,6 +555,7 @@ static void cast_spell(Game *g, SpellDef *d)
         if (g->max_hp && hp > g->max_hp) hp = g->max_hp;
         if (hp > 65535) hp = 65535;
         g->hp = (uint16_t)hp;
+        monsters_ext_on_heal(g);                 /* Cura clears statuses; no-op when elemental status is off */
         g->magic_active = 0;
         return;
     }

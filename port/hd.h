@@ -53,6 +53,8 @@ enum {
 };
 
 int  hd_active(void);
+/* 1 when a PNG for this key was registered (not necessarily decoded yet). */
+int  hd_loaded(int kind, int a, int b);
 void hd_reset(void);
 /* Add every PNG under `dir`.  A missing directory is not an error (returns 0).
  * Filenames are indexed immediately; the PNG is decoded the first time a
