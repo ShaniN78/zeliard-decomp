@@ -5,9 +5,11 @@
  * record and never touches NAME.USR.  Kill counts and play time live in a
  * side file next to zeliard.ini.
  *
- * hud_exp and character_page default off.  With both off, rpg_paint returns
- * the caller's buffer unchanged and rpg_note_kill is a no-op, so the
- * selftest hash and the original framebuffer stay as they were. */
+ * hud_exp and character_page default off.  The EXP readout is not drawn
+ * here: the classic dashboard owns it, and only during play.  With the
+ * character page closed, rpg_paint returns the caller's buffer unchanged.
+ * rpg_note_kill is a no-op while unbound, so the selftest hash and the
+ * original framebuffer stay as they were. */
 #ifndef ZEL_RPG_H
 #define ZEL_RPG_H
 #include <stdint.h>

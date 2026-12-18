@@ -794,36 +794,13 @@ static int draw_text(uint8_t *px, int w, int h, int scale,
     }
     return x - sx;
 }
-static int text_width(const char *s, int scale)
-{
-    if (scale < 1) scale = 1;
-    int n = 0;
-    for (; s && *s; s++) n += (*s == ' ') ? 4 * scale : 6 * scale;
-    return n;
-}
-
-static void paint_banner(uint8_t *px, int w, int h, int scale,
-                         int cx, int cy, int cw, int ch, int y, const char *s)
-{
-    if (!s || !s[0]) return;
-    int tw = text_width(s, scale) + 8 * scale;
-    int th = 11 * scale;
-    int tx = cx + 4 * scale;
-    if (tw > cw - 8 * scale) tw = cw - 8 * scale;
-    if (y < cy) y = cy;
-    if (y + th > cy + ch) return;
-    fill_clip(px, w, h, cx, cy, cw, ch, tx, y, tw, th, 16, 22, 36, 230);
-    fill_clip(px, w, h, cx, cy, cw, ch, tx, y, tw, scale, 196, 164, 90, 255);
-    draw_text(px, w, h, scale, cx, cy, cw, ch, tx + 4 * scale, y + 2 * scale, s, 236, 228, 196);
-}
-
 const uint8_t *bounty_paint(const uint8_t *rgb, int w, int h, const BountyView *v)
 {
     if (!rgb || !v || !v->b || !v->b->enabled || w <= 0 || h <= 0) return rgb;
+    /* The town hint and the progress toast sit in the classic dashboard.
+     * This painter only adds the full-screen board. */
     int board = v->board && v->b->open;
-    int toast = v->toast && v->b->toast_left > 0 && v->b->toast[0] && !board;
-    int hint = v->hint && !board && !toast;
-    if (!board && !toast && !hint) return rgb;
+    if (!board) return rgb;
 
     int cx, cy, cw, ch;
     present_overlay_safe(w, h, &cx, &cy, &cw, &ch);
@@ -840,16 +817,6 @@ const uint8_t *bounty_paint(const uint8_t *rgb, int w, int h, const BountyView *
     }
     memcpy(buf, rgb, n);
     int scale = v->scale > 0 ? v->scale : 1;
-
-    if (toast) paint_banner(buf, w, h, scale, cx, cy, cw, ch, cy + 3 * scale, v->b->toast);
-    if (hint) {
-        char line[64];
-        snprintf(line, sizeof line, "%s  Bounty Board", v->key_name && v->key_name[0] ? v->key_name : "B");
-        int hud = (PRESENT_ZOOM_REF_H - 158) * h / PRESENT_ZOOM_REF_H;
-        int y = cy + ch - hud - 12 * scale;
-        paint_banner(buf, w, h, scale, cx, cy, cw, ch, y, line);
-    }
-    if (!board) return buf;
 
     int m = 2 * scale;
     fill_clip(buf, w, h, cx, cy, cw, ch, cx + m, cy + m, cw - 2 * m, ch - 2 * m, 12, 16, 28, 236);

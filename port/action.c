@@ -5,11 +5,13 @@
 #include "physics.h"
 #include "config.h"
 #include "present.h"
+#include "dash.h"
 #include "audio.h"
 #include <stdlib.h>
 #include <string.h>
 
 static int stamina_on, roll_on, parry_on, styles_on, crouch_on;
+static int hud_scene;          /* App.scene: 1 cavern, 2 town; anything else hides the bar */
 
 static int stamina;
 static int regen_delay;
@@ -65,6 +67,7 @@ void action_reset(void)
     charge_hold = combo = combo_window = kind = prev_attacking = crawl_flip = 0;
     tap_dir = tap_age = prev_dir = 0;
     roll_edge = parry_edge = 0;
+    hud_scene = 0;
     memset(bonus_mul, 0, sizeof bonus_mul);
     memset(bonus_add, 0, sizeof bonus_add);
 }
@@ -591,22 +594,28 @@ void action_after_blade(struct Game *g)
 
 /* -------------------------------------------------------------- the bar */
 
+void action_hud_set_scene(int scene)
+{
+    hud_scene = scene;
+}
+
 int action_hud_query(ActionHud *out, int sw, int sh)
 {
+    DashFlags flags;
+    DashLayout layout;
+    DashRect bar;
     if (!stamina_on || !out || sw < 8 || sh < 8) return 0;
-    int scale = 1;
-    if (sw >= 2 * PRESENT_ZOOM_REF_W && (sw % PRESENT_ZOOM_REF_W) == 0 &&
-        sh >= PRESENT_ZOOM_REF_H && (sh % PRESENT_ZOOM_REF_H) == 0)
-        scale = sw / PRESENT_ZOOM_REF_W;
+    if (!dash_gameplay(hud_scene)) return 0;
+    memset(&flags, 0, sizeof flags);
+    flags.scene = hud_scene;
+    flags.stamina = 1;
+    dash_layout(sw, sh, &flags, &layout);
+    if (!dash_stam_bar(&layout, &bar)) return 0;
     memset(out, 0, sizeof *out);
-    out->x = (PRESENT_ZOOM_X + 4) * scale;
-    out->y = (PRESENT_ZOOM_Y + 2) * scale;
-    out->w = 40 * scale;
-    out->h = 4 * scale;
-    if (out->x + out->w > sw) out->x = sw - out->w;
-    if (out->y + out->h > sh) out->y = sh - out->h;
-    if (out->x < 0) out->x = 0;
-    if (out->y < 0) out->y = 0;
+    out->x = bar.x;
+    out->y = bar.y;
+    out->w = bar.w;
+    out->h = bar.h;
     out->fill = stamina * 100 / ACTION_STAMINA_MAX;
     if (out->fill < 0) out->fill = 0;
     if (out->fill > 100) out->fill = 100;
@@ -620,41 +629,22 @@ int action_hud_query(ActionHud *out, int sw, int sh)
     return 1;
 }
 
-static void paint_px(uint8_t *px, int w, int h, int x, int y, int r, int g, int b)
-{
-    if (x < 0 || y < 0 || x >= w || y >= h) return;
-    uint8_t *p = px + ((size_t)y * (size_t)w + (size_t)x) * 3;
-    p[0] = (uint8_t)r; p[1] = (uint8_t)g; p[2] = (uint8_t)b;
-}
-
 const uint8_t *action_paint(const uint8_t *rgb, int w, int h, int scale)
 {
     ActionHud hud;
-    if (!rgb || w <= 0 || h <= 0 || !action_hud_query(&hud, w, h)) return rgb;
+    DashFlags flags;
+    DashPaint paint;
+    int ow = w, oh = h;
     (void)scale;
-    size_t n = (size_t)w * (size_t)h * 3;
-    static uint8_t *buf;
-    static size_t cap;
-    if (n > cap) {
-        uint8_t *p = (uint8_t *)realloc(buf, n);
-        if (!p) return rgb;
-        buf = p;
-        cap = n;
-    }
-    memcpy(buf, rgb, n);
-    for (int y = hud.y; y < hud.y + hud.h; y++)
-        for (int x = hud.x; x < hud.x + hud.w; x++) {
-            int rel = x - hud.x;
-            int filled = rel * 100 < hud.w * hud.fill;
-            if (filled) paint_px(buf, w, h, x, y, hud.fr, hud.fg, hud.fb);
-            else paint_px(buf, w, h, x, y, hud.br, hud.bg, hud.bb);
-        }
-    for (int i = 0; i < 3; i++) {
-        int on = i < hud.pips;
-        int px0 = hud.x + hud.w + 2 + i * (hud.h + 1);
-        for (int y = hud.y; y < hud.y + hud.h; y++)
-            for (int x = px0; x < px0 + hud.h; x++)
-                paint_px(buf, w, h, x, y, on ? 240 : 50, on ? 200 : 50, on ? 80 : 60);
-    }
-    return buf;
+    if (!rgb || w <= 0 || h <= 0 || !action_hud_query(&hud, w, h)) return rgb;
+    memset(&flags, 0, sizeof flags);
+    memset(&paint, 0, sizeof paint);
+    flags.scene = hud_scene;
+    flags.stamina = 1;
+    paint.stam_fill = hud.fill;
+    paint.stam_r = hud.fr;
+    paint.stam_g = hud.fg;
+    paint.stam_b = hud.fb;
+    paint.pips = hud.pips;
+    return dash_compose(rgb, w, h, &flags, &paint, &ow, &oh);
 }

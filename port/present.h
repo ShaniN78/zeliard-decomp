@@ -107,29 +107,47 @@ int  present_vignette_alpha(float u, float v);
 #define PRESENT_ZOOM_REF_W 320
 #define PRESENT_ZOOM_REF_H 200
 /* The crop rectangle in a sw x sh source (zero size if the source is empty).
- * Post-parallax overlays (the bounty board, its toast) must stay inside this
- * same rectangle: zoom=1 samples it and drops everything outside. */
-static inline void present_overlay_safe(int sw, int sh, int *x, int *y, int *w, int *h)
+ * `dash_rows` is a band already appended under a classic picture (0 leaves
+ * the crop exactly as it was).  Zoom then keeps that band; the playfield
+ * origin does not move.  Post-parallax overlays that belong on the playfield
+ * pass 0 so a taller picture is not mistaken for a scaled one. */
+static inline void present_overlay_box(int sw, int sh, int dash_rows,
+                                       int *x, int *y, int *w, int *h)
 {
     int rx = 0, ry = 0, rw = 0, rh = 0;
-    if (sw > 0 && sh > 0) {
-        ry = PRESENT_ZOOM_Y * sh / PRESENT_ZOOM_REF_H;
-        rh = (PRESENT_ZOOM_Y + PRESENT_ZOOM_H) * sh / PRESENT_ZOOM_REF_H - ry;
+    int extra = dash_rows > 0 ? dash_rows : 0;
+    int base = sh - extra;
+    if (base < 1) { base = sh; extra = 0; }
+    if (sw > 0 && base > 0) {
+        ry = PRESENT_ZOOM_Y * base / PRESENT_ZOOM_REF_H;
+        rh = (PRESENT_ZOOM_Y + PRESENT_ZOOM_H) * base / PRESENT_ZOOM_REF_H - ry;
         if (sw > PRESENT_ZOOM_REF_W && sw < 2 * PRESENT_ZOOM_REF_W) {
             /* a wide cavern frame (#126): the stone sides keep their 48 px */
             rx = PRESENT_ZOOM_X;
             rw = sw - 2 * PRESENT_ZOOM_X;
             ry = PRESENT_ZOOM_Y;
-            rh = sh - PRESENT_ZOOM_Y - (PRESENT_ZOOM_REF_H - PRESENT_ZOOM_Y - PRESENT_ZOOM_H);
+            rh = base - PRESENT_ZOOM_Y - (PRESENT_ZOOM_REF_H - PRESENT_ZOOM_Y - PRESENT_ZOOM_H);
         } else {
             rx = PRESENT_ZOOM_X * sw / PRESENT_ZOOM_REF_W;
             rw = (PRESENT_ZOOM_X + PRESENT_ZOOM_W) * sw / PRESENT_ZOOM_REF_W - rx;
+        }
+        if (extra > 0) {
+            int bottom = ry + rh;
+            int trim = base - bottom;
+            if (trim < 0) trim = 0;
+            rh += trim + extra;
+            if (ry + rh > sh) rh = sh - ry;
+            if (rh < 0) rh = 0;
         }
     }
     if (x) *x = rx;
     if (y) *y = ry;
     if (w) *w = rw;
     if (h) *h = rh;
+}
+static inline void present_overlay_safe(int sw, int sh, int *x, int *y, int *w, int *h)
+{
+    present_overlay_box(sw, sh, 0, x, y, w, h);
 }
 void present_zoom_rect(int sw, int sh, int *x, int *y, int *w, int *h);
 
@@ -149,6 +167,9 @@ void present_view(int filter, int win_w, int win_h, int sw, int sh, int dw, int 
                   int *sx, int *sy, int *sw_, int *sh_);
 /* Zoom for the next present_render() calls (like present_set_portrait_top). */
 void present_set_zoom(int on);
+/* Rows of an opt-in dashboard already appended to the picture present_render
+ * is about to show.  0 (the default) leaves the zoom crop unchanged. */
+void present_set_dash_extra(int rows);
 
 /* The source rectangle status icons and floating damage must stay inside.
  * It is the zoom=1 crop (present_zoom_rect): playfield and HUD, not the

@@ -9,6 +9,7 @@
 #include "puzzle.h"
 #include "player.h"
 #include "config.h"
+#include "dash.h"
 
 static int passed, failed;
 
@@ -435,8 +436,27 @@ static void test_paint(void)
     p = puzzle_paint(rgb, W, H, &v);
     ck(p != rgb, "a shrine underfoot draws");
     ck(px_is(p, W, 47, 20, 9, 8, 7), "the stone frame outside the crop is untouched");
-    ck(!px_is(p, W, 55, 18, 9, 8, 7), "the examine prompt is inside the crop");
+    ck(px_is(p, W, 55, 18, 9, 8, 7), "the examine prompt is not on the playfield");
     ck(!px_is(p, W, 84, 50, 9, 8, 7), "the rune sits on the hero's cell");
+    {
+        DashFlags f;
+        DashPaint paint;
+        DashLayout L;
+        int ow = 0, oh = 0;
+        memset(&f, 0, sizeof f);
+        memset(&paint, 0, sizeof paint);
+        f.scene = DASH_SCENE_OTHER;
+        f.puzzle = f.hud_exp = f.stamina = f.elemental = f.bounty = 1;
+        ck(dash_compose(rgb, W, H, &f, &paint, &ow, &oh) == rgb, "intro hides the examine prompt");
+        f.scene = DASH_SCENE_CAVE;
+        paint.prompt = "[E] Examine";
+        const uint8_t *band = dash_compose(rgb, W, H, &f, &paint, &ow, &oh);
+        dash_layout(W, H, &f, &L);
+        ck(band != rgb && oh == H + DASH_EXTRA && dash_layout_clear(&L),
+           "examine sits in the dashboard with the other readouts");
+        ck(band[(18 * W + 55) * 3] == 9 && band[(18 * W + 55) * 3 + 1] == 8,
+           "compose does not cover the old prompt pixel");
+    }
 
     puzzle_open(&s, 0, &side);
     v.session = &s;

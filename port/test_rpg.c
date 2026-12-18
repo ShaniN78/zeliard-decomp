@@ -8,10 +8,12 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "rpg.h"
+#include "dash.h"
 #include "physics.h"
 #include "player.h"
 #include "config.h"
 #include "png.h"
+#include "present.h"
 
 static int passed, failed;
 
@@ -175,10 +177,8 @@ static void test_paint(void)
     memcpy(shot, src, sizeof shot);
     RpgView hud = {1, 0, 1, &g, &side, 0, 0, 0};
     const uint8_t *out = rpg_paint(shot, W, H, &hud);
-    ck(out != shot, "the HUD chip is a copy");
-    ck(px_is(shot, W, 7, 3, 10, 20, 30), "the source picture is not modified");
-    ck(px_is(out, W, 7, 3, 10, 20, 30), "the chip is not in the border zoom crops");
-    ck(!px_is(out, W, 53, 17, 10, 20, 30), "the EXP chip draws inside the zoom window");
+    ck(out == shot, "the EXP readout is not a playfield chip");
+    ck(px_is(shot, W, 53, 17, 10, 20, 30), "the playfield corner stays clear");
 
     RpgView page = {1, 1, 1, &g, &side, 0, 0, 0};
     const uint8_t *pg = rpg_paint(shot, W, H, &page);
@@ -197,8 +197,20 @@ static void test_paint(void)
             p[1] = (uint8_t)(28 + (x / S) / 16);
             p[2] = (uint8_t)(sy > 150 ? 24 : 46);
         }
-    RpgView big_hud = {1, 0, S, &g, &side, 0, 0, 0};
-    const uint8_t *hpix = rpg_paint(big, DW, DH, &big_hud);
+    DashFlags hf;
+    DashPaint hp;
+    DashLayout hl;
+    int how = 0, hoh = 0;
+    memset(&hf, 0, sizeof hf);
+    memset(&hp, 0, sizeof hp);
+    hf.scene = DASH_SCENE_CAVE;
+    hf.hud_exp = 1;
+    hp.level = rpg_shown_level(&g);
+    hp.exp = g.exp;
+    hp.need = rpg_exp_need(&g);
+    dash_layout(DW, DH, &hf, &hl);
+    const uint8_t *hpix = dash_compose(big, DW, DH, &hf, &hp, &how, &hoh);
+    ck(hpix && hoh == DH + DASH_EXTRA * S && hl.slot[DASH_EXP].w > 0, "a scaled picture grows a dashboard");
     RpgView big_page = {0, 1, S, &g, &side, 0, 0, 0};
     uint8_t *pagebuf = malloc((size_t)DW * DH * 3);
     if (pagebuf) memcpy(pagebuf, big, (size_t)DW * DH * 3);
@@ -209,20 +221,27 @@ static void test_paint(void)
     if (shot_ok) {
         snprintf(hudpath, sizeof hudpath, "%s/hud.png", shotdir);
         snprintf(pagepath, sizeof pagepath, "%s/page.png", shotdir);
-        shot_ok = png_write_rgb(hudpath, hpix, DW, DH) == 0
+        shot_ok = png_write_rgb(hudpath, hpix, how, hoh) == 0
                && ppix && png_write_rgb(pagepath, ppix, DW, DH) == 0;
     }
     ck(shot_ok, "screenshots written");
     /* The PR copies these when the agent artifacts directory is present.
      * CI has no such directory; a failed copy is not a test failure. */
     if (access("/opt/cursor/artifacts", W_OK) == 0 && hpix && ppix) {
-        png_write_rgb("/opt/cursor/artifacts/rpg-hud.png", hpix, DW, DH);
+        png_write_rgb("/opt/cursor/artifacts/rpg-hud.png", hpix, how, hoh);
         png_write_rgb("/opt/cursor/artifacts/rpg-character.png", ppix, DW, DH);
     }
-    /* A glyph pixel is a solid scale-by-scale block, not a blend of its neighbours. */
-    const uint8_t *a = hpix + ((size_t)(17 * S) * DW + (53 * S)) * 3;
-    const uint8_t *b = hpix + ((size_t)(17 * S) * DW + (53 * S + S - 1)) * 3;
-    ck(a[0] == b[0] && a[1] == b[1] && a[2] == b[2], "HUD text is integer-scaled");
+    /* A bar pixel is a solid scale-by-scale block, not a blend of its neighbours. */
+    {
+        int bx = hl.slot[DASH_EXP].x + 26 * S;
+        int by = hl.slot[DASH_EXP].y + 3 * S;
+        const uint8_t *a = hpix + ((size_t)by * how + bx) * 3;
+        const uint8_t *b = hpix + ((size_t)by * how + bx + S - 1) * 3;
+        const uint8_t *play = hpix + ((size_t)(17 * S) * how + (53 * S)) * 3;
+        ck(a[0] == b[0] && a[1] == b[1] && a[2] == b[2], "dashboard bars are integer-scaled");
+        ck(a[0] != play[0] || a[1] != play[1] || a[2] != play[2], "the EXP bar is not the playfield colour");
+        ck(play[0] == (uint8_t)(18 + 17 / 8) && play[2] == 46, "the old chip corner is untouched");
+    }
     free(pagebuf);
     free(big);
 }
@@ -339,6 +358,89 @@ static void test_user_ini(void)
     rmdir(dir);
 }
 
+static void test_dashboard(void)
+{
+    static const int sizes[][2] = {
+        { 320, 200 }, { 384, 200 }, { 384, 248 }, { 592, 280 }, { 640, 200 }, { 640, 400 }
+    };
+    DashFlags on, off;
+    char msg[96];
+    memset(&on, 0, sizeof on);
+    on.hud_exp = on.stamina = on.elemental = on.bounty = on.puzzle = 1;
+    memset(&off, 0, sizeof off);
+    for (unsigned i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
+        int sw = sizes[i][0], sh = sizes[i][1];
+        DashLayout intro, play, town, quiet;
+        on.scene = DASH_SCENE_OTHER;
+        dash_layout(sw, sh, &on, &intro);
+        snprintf(msg, sizeof msg, "intro does not grow %dx%d", sw, sh);
+        ck(!intro.active && intro.extra == 0, msg);
+        snprintf(msg, sizeof msg, "intro hides every opt-in slot at %dx%d", sw, sh);
+        ck(intro.slot[DASH_STAM].w == 0 && intro.slot[DASH_EXP].w == 0
+           && intro.slot[DASH_BADGE].w == 0 && intro.slot[DASH_PROMPT].w == 0, msg);
+        snprintf(msg, sizeof msg, "intro layout is clear at %dx%d", sw, sh);
+        ck(dash_layout_clear(&intro), msg);
+        for (int scene = DASH_SCENE_CAVE; scene <= DASH_SCENE_TOWN; scene++) {
+            DashLayout *L;
+            int zx, zy, zw, zh;
+            on.scene = scene;
+            dash_layout(sw, sh, &on, scene == DASH_SCENE_CAVE ? &play : &town);
+            L = scene == DASH_SCENE_CAVE ? &play : &town;
+            snprintf(msg, sizeof msg, "play grows %dx%d scene %d", sw, sh, scene);
+            ck(L->active && L->extra > 0 && L->out_h == sh + L->extra, msg);
+            snprintf(msg, sizeof msg, "slots do not overlap at %dx%d scene %d", sw, sh, scene);
+            ck(dash_layout_clear(L), msg);
+            present_overlay_box(L->out_w, L->out_h, L->extra, &zx, &zy, &zw, &zh);
+            snprintf(msg, sizeof msg, "stored zoom crop matches present at %dx%d", sw, sh);
+            ck(zx == L->zoom.x && zy == L->zoom.y && zw == L->zoom.w && zh == L->zoom.h, msg);
+        }
+        snprintf(msg, sizeof msg, "cave and town share the dashboard at %dx%d", sw, sh);
+        ck(play.slot[DASH_LIFE].x == town.slot[DASH_LIFE].x
+           && play.slot[DASH_GOLD].y == town.slot[DASH_GOLD].y
+           && play.slot[DASH_STAM].y == town.slot[DASH_STAM].y, msg);
+        off.scene = DASH_SCENE_CAVE;
+        off.hud_exp = off.stamina = off.elemental = off.bounty = off.puzzle = 0;
+        dash_layout(sw, sh, &off, &quiet);
+        snprintf(msg, sizeof msg, "flags off keep %dx%d", sw, sh);
+        ck(!quiet.active && quiet.extra == 0, msg);
+        snprintf(msg, sizeof msg, "classic gauges stay put at %dx%d", sw, sh);
+        ck(quiet.slot[DASH_LIFE].x == play.slot[DASH_LIFE].x
+           && quiet.slot[DASH_LIFE].y == play.slot[DASH_LIFE].y
+           && quiet.slot[DASH_SHIELD].x == play.slot[DASH_SHIELD].x, msg);
+    }
+    {
+        uint8_t src[320 * 200 * 3];
+        DashPaint paint;
+        int ow = 0, oh = 0;
+        memset(src, 40, sizeof src);
+        memset(&paint, 0, sizeof paint);
+        on.scene = DASH_SCENE_OTHER;
+        const uint8_t *same = dash_compose(src, 320, 200, &on, &paint, &ow, &oh);
+        ck(same == src && ow == 320 && oh == 200, "intro compose returns the same buffer");
+        on.scene = DASH_SCENE_CAVE;
+        paint.level = 1;
+        paint.exp = 0;
+        paint.need = 50;
+        paint.stam_fill = 100;
+        paint.stam_r = 70; paint.stam_g = 200; paint.stam_b = 120;
+        paint.burn = 1;
+        paint.prompt = "[B] Bounty Board";
+        const uint8_t *band = dash_compose(src, 320, 200, &on, &paint, &ow, &oh);
+        ck(band != src && oh == 200 + DASH_EXTRA && ow == 320, "play compose grows the picture");
+        ck(src[0] == 40, "compose does not write the caller's buffer");
+        ck(band[(17 * 320 + 53) * 3] == 40, "compose leaves the playfield");
+        DashLayout L;
+        dash_layout(320, 200, &on, &L);
+        DashRect bar;
+        ck(dash_stam_bar(&L, &bar), "the stamina meter has a rect");
+        ck(band[(bar.y * 320 + bar.x) * 3 + 1] == 200, "the stamina meter is filled");
+        ck(band[(L.slot[DASH_EXP].y * 320 + L.slot[DASH_EXP].x + 30) * 3] != 40, "the EXP bar is drawn");
+        ck(band[((L.slot[DASH_BADGE].y + 1) * 320 + L.slot[DASH_BADGE].x + 1) * 3] == 255
+           && band[((L.slot[DASH_BADGE].y + 1) * 320 + L.slot[DASH_BADGE].x + 1) * 3 + 1] == 70,
+           "burn lights its badge");
+    }
+}
+
 int main(void)
 {
     test_tables();
@@ -346,6 +448,7 @@ int main(void)
     test_user_ini();
     test_side_and_save();
     test_paint();
+    test_dashboard();
     printf("rpg: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

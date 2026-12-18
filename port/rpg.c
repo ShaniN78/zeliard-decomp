@@ -255,6 +255,8 @@ static const uint8_t *glyph_rows(unsigned ch)
     static const uint8_t APOS[7]   = {0x06,0x04,0x08,0x00,0x00,0x00,0x00};
     static const uint8_t LP[7]     = {0x02,0x04,0x08,0x08,0x08,0x04,0x02};
     static const uint8_t RP[7]     = {0x08,0x04,0x02,0x02,0x02,0x04,0x08};
+    static const uint8_t LB[7]     = {0x0E,0x10,0x10,0x10,0x10,0x10,0x0E};
+    static const uint8_t RB[7]     = {0x0E,0x01,0x01,0x01,0x01,0x01,0x0E};
     static const uint8_t BOX[7]    = {0x1F,0x11,0x11,0x11,0x11,0x11,0x1F};
     if (ch >= '0' && ch <= '9') return DIGIT[ch - '0'];
     if (ch >= 'A' && ch <= 'Z') return UPPER[ch - 'A'];
@@ -263,6 +265,7 @@ static const uint8_t *glyph_rows(unsigned ch)
     case '/': return SLASH; case ':': return COLON; case '+': return PLUS;
     case '-': return MINUS; case '.': return DOT;   case ',': return COMMA;
     case '\'': return APOS; case '(': return LP;    case ')': return RP;
+    case '[': return LB;     case ']': return RB;
     default: return BOX;
     }
 }
@@ -371,28 +374,6 @@ void rpg_gear_text(const Game *g, char *sword, char *shield, char *magic, int n)
 static unsigned shield_max(const Game *g)
 {
     return (unsigned)g->page[P_SHIELD_MAX] | ((unsigned)g->page[P_SHIELD_MAX + 1] << 8);
-}
-
-static void draw_hud(uint8_t *px, int w, int h, int scale, const Game *g)
-{
-    char line[48];
-    unsigned need = rpg_exp_need(g);
-    int ready = rpg_sage_ready(g);
-    snprintf(line, sizeof line, "Lv %d  EXP %u/%u%s",
-             rpg_shown_level(g), g ? g->exp : 0, need, ready ? " ready" : "");
-    int tw = text_width(line);
-    int bw = w / scale, bh = h / scale;
-    /* zoom=1 crops the stone border (present.h: x 48, y 14, 224x182 of a
-     * 320x200 picture). A chip at y=2 never reaches the window. Sit it in
-     * the playfield, which that crop keeps. */
-    int x = 50, y = 16;
-    if (bw >= 96 && x + tw + 6 > bw - 48) x = bw - 48 - (tw + 6);
-    if (x < 48) x = 2;
-    if (y + 9 > bh) y = 0;
-    fill_rect(px, w, h, x * scale, y * scale, (tw + 6) * scale, 9 * scale, 8, 12, 22, 210);
-    stroke_rect(px, w, h, x * scale, y * scale, (tw + 6) * scale, 9 * scale, scale, 186, 154, 78);
-    draw_text(px, w, h, scale, x + 3, y + 1, line,
-              ready ? 140 : 236, ready ? 214 : 236, ready ? 150 : 236);
 }
 
 typedef struct Col {
@@ -588,7 +569,9 @@ static void draw_tab_hint(uint8_t *px, int w, int h, int scale, int skills_on, i
 
 const uint8_t *rpg_paint(const uint8_t *rgb, int w, int h, const RpgView *v)
 {
-    if (!rgb || !v || w <= 0 || h <= 0 || (!v->hud && !v->page)) return rgb;
+    /* The EXP readout lives on the classic dashboard (dash.c).  This painter
+     * only adds the character page, and only while that page is open. */
+    if (!rgb || !v || w <= 0 || h <= 0 || !v->page) return rgb;
     size_t n = (size_t)w * (size_t)h * 3;
     static uint8_t *buf;
     static size_t cap;
@@ -600,7 +583,6 @@ const uint8_t *rpg_paint(const uint8_t *rgb, int w, int h, const RpgView *v)
     }
     memcpy(buf, rgb, n);
     int scale = v->scale > 0 ? v->scale : 1;
-    if (v->hud && v->g) draw_hud(buf, w, h, scale, v->g);
     if (v->page && v->g) {
         int skills_tab = v->skills_on ? 1 : -1;
         int charms_tab = v->charms_on ? (v->skills_on ? 2 : 1) : -1;

@@ -18,7 +18,7 @@ CORE = sar.o gfx.o map.o physics.o render.o png.o enemy.o ai.o combat.o shots.o 
        config.o autoatk.o statekeys.o restore.o speed.o mapview.o smooth.o menu.o menufont.o legend.o prompt.o \
        gd.o cutscene.o tear.o \
        video.o video_mcga.o video_cga.o video_ega.o video_hgc.o video_tandy.o video_gd.o \
-       upscale.o hd.o interp.o parallax.o midimusic.o musout.o stb_vorbis.o rpg.o skills.o charms.o extra.o puzzle.o bounty.o monsters_ext.o action.o
+       upscale.o hd.o interp.o parallax.o midimusic.o musout.o stb_vorbis.o rpg.o skills.o charms.o extra.o puzzle.o bounty.o monsters_ext.o action.o dash.o
 # PNG replacement art inflates with miniz.  The sync objects already link it;
 # every other binary that pulls CORE needs the same .o exactly once.
 CORE += miniz.o
