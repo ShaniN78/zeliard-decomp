@@ -4,6 +4,8 @@
 #include "boss.h"
 #include "audio.h"
 #include "monsters_ext.h"
+#include "skills.h"
+#include "charms.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -306,7 +308,8 @@ void boss_rewards(Game *g)
 {
     if (!(g->boss_map && g->boss_defeated && g->boss_state == 0xFF)) return;
     exp_add(g, g->boss.exp);                                        /* 71E8 -> 9715 */
-    almas_add(g, g->boss.almas);  /* 71F2 -> 917C: the award is ALMAS, not gold */
+    almas_add(g, skills_bonus_purse(g->boss.almas));  /* 71F2 -> 917C: the award is ALMAS, not gold */
+    charms_on_boss(g);
     g->post_boss_pending = 0xFF;                                    /* 9F1E */
 }
 

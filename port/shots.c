@@ -11,6 +11,7 @@
 #include "extra.h"
 #include "monsters_ext.h"
 #include "action.h"
+#include "skills.h"
 #include <string.h>
 
 /* ====================================================================== */
@@ -283,6 +284,8 @@ void magic_input(Game *g)
         int sel = g->magic_sel;
         if (!g->magic_count[sel - 1]) return;                           /* 880B */
         g->magic_count[sel - 1]--;
+        if (skills_after_cast(g) && g->magic_count[sel - 1] < g->magic_max[sel - 1])
+            g->magic_count[sel - 1]++;
         SFX_SET(g->sfx_request, 0x18);
         g->magic_active = 0xFF;
         g->magic_casts++;

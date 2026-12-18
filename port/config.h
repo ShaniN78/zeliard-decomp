@@ -75,6 +75,8 @@ typedef struct Config {
     int  action_parry;                  /* ini: shield_parry */
     int  action_styles;                 /* ini: attack_styles */
     int  action_crouch;                 /* ini: crouch_upgrade */
+    int  rpg_skills;                    /* attributes and the skill tree: 0/1; -1 = unset (off) */
+    int  rpg_charms;                    /* charm slots, monster drops, town crafting: 0/1; -1 = unset (off) */
     int  speed;                         /* the game speed, FF33 1..10 as --speed (F9 digit = 10 - speed); -1 = unset (loader FF33 5, 84.5 ms) */
     char aspect[CONFIG_STR_MAX];        /* 4:3 / 1:1; "" = unset */
     int  music;                         /* F1 state; -1 = unset, 0 = off, 1 = on */

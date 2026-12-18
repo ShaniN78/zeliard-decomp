@@ -260,6 +260,9 @@ typedef struct {
     int fix_feather;                    /* #150 (opt-in, gameplay): the Kioku Feather goes to the furthest sage met, see game_feather_map */
     int hud_exp;                        /* ini hud_exp: the EXP chip (off) */
     int char_page;                      /* ini character_page: Tab opens the page (off) */
+    int rpg_skills;                     /* ini rpg_skills: attributes and the skill tree (off) */
+    int rpg_charms;                     /* ini rpg_charms: charm slots and crafting (off) */
+    int char_tab;                       /* 0 overview, 1 skills or charms, 2 charms when both are on */
     int char_open;                      /* the page is up */
     int char_held;                      /* this open is what paused the game */
     int char_dirty;                     /* the held picture needs the page drawn on */
@@ -320,6 +323,13 @@ static void prefs_save(const App *a);
 #else
 #define PREFS_CHANGED(a) ((void)(a))
 #endif
+
+/* The page opens for character_page, and also when skills or charms are on.
+ * Outside the SDL block: headless still links the tick that asks. */
+static int char_page_on(const App *a)
+{
+    return a->char_page || a->rpg_skills || a->rpg_charms;
+}
 
 /* #126 step 5: the ring extra the wide simulation asks for (comment above its old place, W toggle) */
 static int wide_sim_e(const App *a)
@@ -1586,6 +1596,32 @@ static void resume_now(App *a)
     title_apply(a);
 }
 
+static int char_command_sym(int sym)
+{
+    switch (sym) {
+    case SDLK_1: return RPG_CMD_TAB0;
+    case SDLK_2: return RPG_CMD_TAB1;
+    case SDLK_3: return RPG_CMD_TAB2;
+    case SDLK_LEFT: return RPG_CMD_LEFT;
+    case SDLK_RIGHT: return RPG_CMD_RIGHT;
+    case SDLK_UP: return RPG_CMD_UP;
+    case SDLK_DOWN: return RPG_CMD_DOWN;
+    case SDLK_RETURN: case SDLK_KP_ENTER: return RPG_CMD_OK;
+    case SDLK_r: return RPG_CMD_RESPEC;
+    case SDLK_u: return RPG_CMD_UPGRADE;
+    default: return 0;
+    }
+}
+
+static void char_page_command(App *a, Game *g, int cmd)
+{
+    int town = g && (g->cur_map & 0x80);
+    int rc = build_page_command(&a->rpg.skills, &a->rpg.charms, g, &a->char_tab, cmd,
+                                a->rpg_skills, a->rpg_charms, town);
+    if (rc) a->char_dirty = 1;
+    if (rc == 2) rpg_side_save(&a->rpg);
+}
+
 /* Close the character page.  If it was what paused the game, play resumes. */
 static void char_close(App *a)
 {
@@ -1601,7 +1637,7 @@ static void char_close(App *a)
 
 static void char_toggle(App *a)
 {
-    if (!a->char_page) return;
+    if (!char_page_on(a)) return;
     if (a->char_open) { char_close(a); return; }
     a->char_open = 1;
     a->char_dirty = 1;
@@ -2086,7 +2122,18 @@ static void pump_events(App *a, Game *g)
                 }
                 if (shop_text_entry && b == SDL_CONTROLLER_BUTTON_LEFTSHOULDER) { sage_new_name(a); break; }   /* #152: LB = NEW */
             }
-            if (a->char_page && !shop_text_entry && !a->rest.state && !a->spd.state && !a->sync_dlg && !a->mv_open
+            if (a->char_open && (a->rpg_skills || a->rpg_charms)) {
+                int cmd = 0;
+                if (e.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_LEFT) cmd = RPG_CMD_LEFT;
+                else if (e.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_RIGHT) cmd = RPG_CMD_RIGHT;
+                else if (e.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_UP) cmd = RPG_CMD_UP;
+                else if (e.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_DOWN) cmd = RPG_CMD_DOWN;
+                else if (e.cbutton.button == SDL_CONTROLLER_BUTTON_A) cmd = RPG_CMD_OK;
+                else if (e.cbutton.button == SDL_CONTROLLER_BUTTON_X) cmd = RPG_CMD_UPGRADE;
+                else if (e.cbutton.button == SDL_CONTROLLER_BUTTON_Y) cmd = RPG_CMD_RESPEC;
+                if (cmd) { char_page_command(a, g, cmd); break; }
+            }
+            if (char_page_on(a) && !shop_text_entry && !a->rest.state && !a->spd.state && !a->sync_dlg && !a->mv_open
                 && input_pad_event_match(&a->in, ACT_CHARACTER, e.cbutton.button)) {
 #ifdef ZEL_MENU
                 if (!menu_ui_open(&a->menu))
@@ -2114,7 +2161,11 @@ static void pump_events(App *a, Game *g)
             }
             if (a->mv_open && mv_key(a, &e.key)) break;
             /* Town and cavern both poll here, so Tab opens the page in either. */
-            if (a->char_page && !shop_text_entry
+            if (a->char_open && (a->rpg_skills || a->rpg_charms) && !e.key.repeat) {
+                int cmd = char_command_sym((int)e.key.keysym.sym);
+                if (cmd) { char_page_command(a, g, cmd); break; }
+            }
+            if (char_page_on(a) && !shop_text_entry
                 && input_event_match(&a->in, ACT_CHARACTER, &e.key)) {
                 int menu_up = 0;
 #ifdef ZEL_MENU
@@ -2823,7 +2874,10 @@ static const uint8_t *rpg_on_picture(const App *a, const uint8_t *rgb, int w, in
     v.page = a->char_open;
     v.scale = scale;
     v.g = &a->sh.g;
-    v.side = a->rpg.track ? &a->rpg : NULL;
+    v.side = (a->rpg.track || a->rpg_skills || a->rpg_charms) ? &a->rpg : NULL;
+    v.tab = a->char_tab;
+    v.skills_on = a->rpg_skills;
+    v.charms_on = a->rpg_charms;
     const uint8_t *p = rpg_paint(rgb, w, h, &v);
     return p ? p : rgb;
 }
@@ -4424,7 +4478,7 @@ static void present(Game *g)
     audio_hotkeys(a, k);
     /* Paused: hand the engine a frame of nothing rather than the keys the
      * player is using to talk to the pause screen. */
-    if (a->char_page && !a->paused) rpg_tick(&a->rpg, a->speed > 0 ? a->speed : 5);
+    if (!a->paused) rpg_features_tick(&a->rpg, g, a->speed > 0 ? a->speed : 5, char_page_on(a));
     if (a->paused) { touch_take(&a->touch, NULL); autoatk_reset(&a->atk); g->dirs = 0; g->jump = 0; set_buttons(g, 0); g->menu_key = 0; action_set_buttons(0, 0, 0); return; }
     /* #143: the controls as held now OR tapped since the last step, so a tap shorter than the step is not lost */
     TouchSample ts;
@@ -4581,7 +4635,7 @@ static void town_present(Town *t)
     if (t->dsv_pic) return;                             /* a dissolve pass reads no keys */
     const Uint8 *k = SDL_GetKeyboardState(NULL);
     audio_hotkeys(a, k);
-    if (a->char_page && !a->paused) rpg_tick(&a->rpg, a->speed > 0 ? a->speed : 5);
+    if (!a->paused) rpg_features_tick(&a->rpg, t->g, a->speed > 0 ? a->speed : 5, char_page_on(a));
     if (a->paused) { touch_take(&a->touch, NULL); autoatk_reset(&a->atk); t->dirs = 0; t->buttons = 0; t->menu_key = 0; return; }
     TouchSample ts;                          /* #143: held now OR tapped since the last step, as in the cavern */
     touch_take(&a->touch, &ts);
@@ -4678,6 +4732,8 @@ static void config_capture(Config *c, const App *a, const char *dir, int backend
     if (c->hud_exp >= 0 || a->hud_exp) c->hud_exp = a->hud_exp ? 1 : 0;
     if (c->character_page >= 0 || a->char_page) c->character_page = a->char_page ? 1 : 0;
     if (c->town_bounties >= 0 || a->bounty.enabled) c->town_bounties = a->bounty.enabled ? 1 : 0;
+    if (c->rpg_skills >= 0 || a->rpg_skills) c->rpg_skills = a->rpg_skills ? 1 : 0;
+    if (c->rpg_charms >= 0 || a->rpg_charms) c->rpg_charms = a->rpg_charms ? 1 : 0;
     c->speed = a->speed;                /* #145: F9, the menu's Speed row and the touch strip's - / + */
     snprintf(c->video, sizeof c->video, "%s", video_mode_name(a->video_next >= 0 ? a->video_next : a->video));   /* #139: a menu pick is for the next start */
     snprintf(c->filter, sizeof c->filter, "%s", present_filter_name(a->filter));
@@ -5076,20 +5132,29 @@ int main(int argc, char **argv)
         if (cfg.legend_hide >= 0) a.legend_hide = cfg.legend_hide;            /* #149 */
         if (cfg.hud_exp >= 0) a.hud_exp = cfg.hud_exp;
         if (cfg.character_page >= 0) a.char_page = cfg.character_page;
+        if (cfg.rpg_skills > 0) a.rpg_skills = 1;
+        if (cfg.rpg_charms > 0) a.rpg_charms = 1;
 #ifdef HAVE_SDL
         {
             char rpg_key[64];
             input_describe(&a.in, ACT_CHARACTER, 0, rpg_key, sizeof rpg_key);
-            fprintf(stderr, "[rpg] hud_exp=%s character_page=%s key=%s\n",
+            fprintf(stderr, "[rpg] hud_exp=%s character_page=%s skills=%s charms=%s key=%s\n",
                     a.hud_exp ? "on" : "off", a.char_page ? "on" : "off",
+                    a.rpg_skills ? "on" : "off", a.rpg_charms ? "on" : "off",
                     rpg_key[0] ? rpg_key : "(none)");
         }
 #endif
-        if (a.char_page) {
+        if (char_page_on(&a)) {
             rpg_side_init(&a.rpg, cfgpath);
             rpg_side_load(&a.rpg);
-            a.rpg.track = 1;
+            if (a.char_page || a.rpg_skills || a.rpg_charms) a.rpg.track = 1;
             rpg_bind(&a.rpg);
+            skills_set_active(&a.rpg.skills, a.rpg_skills);
+            charms_set_active(&a.rpg.charms, a.rpg_charms);
+            if (a.rpg_skills || a.rpg_charms) {
+                skills_bind(&a.rpg.skills);
+                charms_bind(&a.rpg.charms);
+            }
         }
         bounty_init(&a.bounty);
         if (cfg.town_bounties == 1) {
@@ -5753,7 +5818,7 @@ int main(int argc, char **argv)
             g->frame_no, game_hero_map_col(g), game_hero_map_row(g), g->hp, g->max_hp, g->exp, (unsigned)g->gold,
             g->hazard_frames, g->deaths);
     synclife_finish(&g_sl);             /* #55: wait for a push in flight, then push what is still unsent */
-    if (a.rpg.track) rpg_side_save(&a.rpg);
+    if (a.rpg.track || a.rpg.skills.active || a.rpg.charms.active) rpg_side_save(&a.rpg);
     if (a.bounty.enabled) bounty_side_save(&a.bounty);
     if (!a.headless) { config_capture(&cfg, &a, sh->dir, audio_backend, dir != NULL || cfg.dir[0] != 0); config_save(&cfg); }
     audio_shutdown();

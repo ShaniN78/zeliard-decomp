@@ -153,7 +153,7 @@ static void test_paint(void)
     enum { W = 320, H = 200 };
     static uint8_t src[W * H * 3], shot[W * H * 3];
     fill(src, W, H, 10, 20, 30);
-    RpgView off = {0, 0, 1, NULL, NULL};
+    RpgView off = {0, 0, 1, NULL, NULL, 0, 0, 0};
     const uint8_t *same = rpg_paint(src, W, H, &off);
     ck(same == src, "a disabled paint returns the same buffer");
     ck(px_is(src, W, 7, 3, 10, 20, 30), "disabled paint does not write");
@@ -173,14 +173,14 @@ static void test_paint(void)
     side.msec_x10 = 3723000ull * 10;        /* 1:02:03 */
 
     memcpy(shot, src, sizeof shot);
-    RpgView hud = {1, 0, 1, &g, &side};
+    RpgView hud = {1, 0, 1, &g, &side, 0, 0, 0};
     const uint8_t *out = rpg_paint(shot, W, H, &hud);
     ck(out != shot, "the HUD chip is a copy");
     ck(px_is(shot, W, 7, 3, 10, 20, 30), "the source picture is not modified");
     ck(px_is(out, W, 7, 3, 10, 20, 30), "the chip is not in the border zoom crops");
     ck(!px_is(out, W, 53, 17, 10, 20, 30), "the EXP chip draws inside the zoom window");
 
-    RpgView page = {1, 1, 1, &g, &side};
+    RpgView page = {1, 1, 1, &g, &side, 0, 0, 0};
     const uint8_t *pg = rpg_paint(shot, W, H, &page);
     ck(!px_is(pg, W, 160, 100, 10, 20, 30), "the character page covers the middle");
 
@@ -197,9 +197,9 @@ static void test_paint(void)
             p[1] = (uint8_t)(28 + (x / S) / 16);
             p[2] = (uint8_t)(sy > 150 ? 24 : 46);
         }
-    RpgView big_hud = {1, 0, S, &g, &side};
+    RpgView big_hud = {1, 0, S, &g, &side, 0, 0, 0};
     const uint8_t *hpix = rpg_paint(big, DW, DH, &big_hud);
-    RpgView big_page = {0, 1, S, &g, &side};
+    RpgView big_page = {0, 1, S, &g, &side, 0, 0, 0};
     uint8_t *pagebuf = malloc((size_t)DW * DH * 3);
     if (pagebuf) memcpy(pagebuf, big, (size_t)DW * DH * 3);
     const uint8_t *ppix = pagebuf ? rpg_paint(pagebuf, DW, DH, &big_page) : NULL;

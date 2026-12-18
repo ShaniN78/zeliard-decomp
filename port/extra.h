@@ -54,6 +54,7 @@ void extra_on_sword_hit(Game *g);
 unsigned extra_mitigate(const Game *g, unsigned dmg);
 
 int  extra_refill_selected(Game *g);         /* 1 when the selected spell is extra */
+int  extra_refund_one(Game *g);              /* 1 if one charge of an extra spell came back */
 void extra_refill_all(Game *g);
 int  extra_holy_water(Game *g);              /* 1 when the worn shield is extra */
 void extra_on_level_up(Game *g);
