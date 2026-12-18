@@ -19,6 +19,7 @@
 #include "render.h"
 #include "video.h"
 #include "hd.h"
+#include "text.h"
 
 static int checks, failures;
 static void ck(int ok, const char *fmt, ...)
@@ -910,6 +911,165 @@ static void t_satono_street(void)
     parallax_set_sky(1);
 }
 
+/* Speech boxes, yes/no menus, item notices and the F7/F9 dialogs all clear
+ * their interior to colour 0, the same index a sky hole uses.  The border and
+ * the glyphs are other indices.  Compositing must leave the interior the
+ * solid black the driver painted, and still open real sky outside the box. */
+static int pix_eq(const uint8_t *p, int r, int g, int b)
+{
+    return p && p[0] == r && p[1] == g && p[2] == b;
+}
+
+static void rgb_of_index(uint8_t *rgb, const uint8_t *idx)
+{
+    for (int i = 0; i < FB_W * FB_H; i++) {
+        if (idx[i] == 0) memset(rgb + (size_t)i * 3, 0, 3);
+        else { rgb[i * 3] = 11; rgb[i * 3 + 1] = 22; rgb[i * 3 + 2] = 33; }
+    }
+}
+
+static void t_dialog(void)
+{
+    printf("dialog box      ");
+    const char *root = "/tmp/zel_parallax_dialog";
+    char cmd[768];
+    snprintf(cmd, sizeof cmd,
+             "rm -rf %s && mkdir -p %s/parallax/town/castle %s/parallax/cave/mp10",
+             root, root, root);
+    ck(system(cmd) == 0, "dialog art folders");
+    FILE *f = fopen("/tmp/zel_parallax_dialog/parallax/town/castle/layers.ini", "w");
+    if (f) { fputs("[layer]\nfile=sky.png\nfactor=0\nscale=1\nrepeat_x=on\nrepeat_y=on\nalpha=255\n", f); fclose(f); }
+    f = fopen("/tmp/zel_parallax_dialog/parallax/cave/mp10/layers.ini", "w");
+    if (f) { fputs("[layer]\nfile=sky.png\nfactor=0\nscale=1\nrepeat_x=on\nrepeat_y=on\nalpha=255\n", f); fclose(f); }
+    uint8_t layer[2 * 2 * 3];
+    for (int i = 0; i < 4; i++) { layer[i * 3] = 255; layer[i * 3 + 1] = 40; layer[i * 3 + 2] = 200; }
+    ck(png_write_rgb("/tmp/zel_parallax_dialog/parallax/town/castle/sky.png", layer, 2, 2) == 0, "castle layer");
+    ck(png_write_rgb("/tmp/zel_parallax_dialog/parallax/cave/mp10/sky.png", layer, 2, 2) == 0, "cave layer");
+    parallax_reset();
+    parallax_set_enabled(1);
+    parallax_set_sky(1);
+    ck(parallax_scan(root) == 2 && parallax_for_town(0) && parallax_for_cave("MP10"),
+       "castle and cavern sets load");
+
+    static uint8_t idx[FB_W * FB_H];
+    static uint8_t rgb[FB_W * FB_H * 3];
+    static uint8_t big[FB_W * 2 * FB_H * 2 * 3];
+    memset(idx, 0, sizeof idx);
+    /* A tile that is not sky, so the hole mask is not "everything". */
+    idx[18 * FB_W + 70] = 0x12;
+
+    /* Arm first, the way town_draw does, then paint the boxes onto that frame. */
+    parallax_arm(idx, FB_W, FB_H, PARALLAX_TOWN, 0, 0, 0, 0,
+                 PARALLAX_SRC_X, PARALLAX_SRC_Y, PARALLAX_VIEW_W, parallax_town_rows());
+    ck(parallax_hides_backdrop(), "Felishika's Castle is armed");
+
+    /* Face-right two-line speech box (town.c dialogue_run): x8 11, w4 0x2C, y 60, h 26. */
+    vid_window(idx, 0xFF, 22, 60, 0x2C, 26);
+    /* Yes/No beside it (opcode 0x81): x4 47, y 87, w4 0x0C, h 0x19. */
+    vid_window(idx, 0xFF, 47, 87, 0x0C, 0x19);
+    gt_cursor(idx, 49, 90, 1);
+    /* A style-0 clear: the restore name box and the shop menu wipes. */
+    vid_window(idx, 0, 0x18, 0x56, 0x10, 8);
+    idx[70 * FB_W + 120] = 0x3F;                 /* a glyph inside the speech interior */
+
+    ck(idx[62 * FB_W + 90] == 0, "the speech interior is still colour 0 in the indexed frame");
+    ck(idx[60 * FB_W + 88] == 0, "the rounded corner is left as the sky behind it");
+    ck(idx[60 * FB_W + 90] == PC88[1], "the speech border is the frame colour");
+
+    rgb_of_index(rgb, idx);
+    rgb[(70 * FB_W + 120) * 3] = 255;
+    rgb[(70 * FB_W + 120) * 3 + 1] = 255;
+    rgb[(70 * FB_W + 120) * 3 + 2] = 255;
+
+    const uint8_t *out = parallax_composite(rgb, FB_W, FB_H);
+    ck(pix_eq(out + (18 * FB_W + 52) * 3, 255, 40, 200),
+       "sky outside the boxes still shows the parallax layer");
+    ck(pix_eq(out + (18 * FB_W + 70) * 3, 11, 22, 33),
+       "a solid tile outside the boxes stays");
+    ck(pix_eq(out + (60 * FB_W + 88) * 3, 255, 40, 200),
+       "the rounded corner, which the driver did not paint, stays a hole");
+    ck(pix_eq(out + (62 * FB_W + 90) * 3, 0, 0, 0),
+       "the speech interior stays opaque black (got %d,%d,%d)",
+       out ? out[(62 * FB_W + 90) * 3] : -1,
+       out ? out[(62 * FB_W + 90) * 3 + 1] : -1,
+       out ? out[(62 * FB_W + 90) * 3 + 2] : -1);
+    ck(pix_eq(out + (60 * FB_W + 90) * 3, 11, 22, 33), "the speech border is not punched");
+    ck(pix_eq(out + (70 * FB_W + 120) * 3, 255, 255, 255), "the glyph inside the box stays");
+    ck(pix_eq(out + (89 * FB_W + 190) * 3, 0, 0, 0), "the yes/no menu interior stays opaque");
+    ck(pix_eq(out + (90 * FB_W + 196) * 3, 0, 0, 0), "the menu cursor's black pixels stay opaque");
+    ck(pix_eq(out + (91 * FB_W + 197) * 3, 11, 22, 33), "the menu cursor's arrow stays");
+    ck(pix_eq(out + (0x56 * FB_W + 96) * 3, 0, 0, 0), "a style-0 clear (name box, shop wipe) stays opaque");
+    ck(pix_eq(out + (0x56 * FB_W + 96 + 64) * 3, 255, 40, 200),
+       "sky just past that clear is still a hole");
+
+    /* The same source holes at 2x, the scale a window presents. */
+    for (int y = 0; y < FB_H * 2; y++)
+        for (int x = 0; x < FB_W * 2; x++)
+            memcpy(big + ((size_t)y * FB_W * 2 + x) * 3, rgb + ((size_t)(y / 2) * FB_W + x / 2) * 3, 3);
+    out = parallax_composite(big, FB_W * 2, FB_H * 2);
+    ck(pix_eq(out + ((18 * 2) * (FB_W * 2) + 52 * 2) * 3, 255, 40, 200),
+       "at 2x the sky outside the box still opens");
+    ck(pix_eq(out + ((62 * 2) * (FB_W * 2) + 90 * 2) * 3, 0, 0, 0),
+       "at 2x the speech interior stays opaque");
+
+    /* A later frame that does not redraw the box must not keep the old mask. */
+    parallax_arm(idx, FB_W, FB_H, PARALLAX_TOWN, 0, 0, 0, 0,
+                 PARALLAX_SRC_X, PARALLAX_SRC_Y, PARALLAX_VIEW_W, parallax_town_rows());
+    out = parallax_composite(rgb, FB_W, FB_H);
+    ck(pix_eq(out + (62 * FB_W + 90) * 3, 255, 40, 200),
+       "re-arming drops the previous box, so that interior is sky again");
+
+    /* Cavern item / boss message (fight.bin 73E0): 208x16 at (56, 30).
+     * The box sits on an empty cell.  Its interior stays black; the rounded
+     * corner of that same cell, and an empty cell elsewhere, still open. */
+    memset(idx, 0, sizeof idx);
+    /* A rock cell with one black dither pixel in the middle.  It does not
+     * touch an empty cell, so the dither stays black. */
+    for (int y = 14; y < 22; y++)
+        for (int x = 64; x < 72; x++) idx[y * FB_W + x] = 0x41;
+    idx[18 * FB_W + 68] = 0;
+    uint8_t cells[PARALLAX_CAVE_ROWS * PARALLAX_CAVE_COLS];
+    memset(cells, 0, sizeof cells);
+    cells[0] = 1;                              /* (48, 14), not under the box */
+    cells[2 * PARALLAX_CAVE_COLS + 1] = 1;     /* the message box's cell */
+    parallax_arm_cave(idx, FB_W, FB_H, "MP10", 0, 0, 0,
+                      PARALLAX_SRC_X, PARALLAX_SRC_Y, PARALLAX_VIEW_W, PARALLAX_CAVE_H,
+                      cells, 0, 0);
+    vid_window(idx, 0xFF, 0x0E, 0x1E, 0x34, 0x10);
+    ck(idx[32 * FB_W + 58] == 0 && idx[30 * FB_W + 56] == 0,
+       "the message interior and its rounded corner are both colour 0");
+    rgb_of_index(rgb, idx);
+    out = parallax_composite(rgb, FB_W, FB_H);
+    ck(pix_eq(out + (32 * FB_W + 58) * 3, 0, 0, 0),
+       "the cavern message interior stays opaque on an empty cell (got %d,%d,%d)",
+       out ? out[(32 * FB_W + 58) * 3] : -1,
+       out ? out[(32 * FB_W + 58) * 3 + 1] : -1,
+       out ? out[(32 * FB_W + 58) * 3 + 2] : -1);
+    ck(pix_eq(out + (30 * FB_W + 56) * 3, 255, 40, 200),
+       "the message box's rounded corner, on that same empty cell, still opens");
+    ck(pix_eq(out + (14 * FB_W + 48) * 3, 255, 40, 200),
+       "an empty cavern cell outside the message still shows the layer");
+    ck(pix_eq(out + (18 * FB_W + 68) * 3, 0, 0, 0),
+       "isolated black dither in a rock stays put");
+    ck(pix_eq(out + (18 * FB_W + 69) * 3, 11, 22, 33),
+       "the rock around that dither stays");
+
+    /* F7 confirm and F9 speed share this box, drawn over the town. */
+    memset(idx, 0, sizeof idx);
+    parallax_arm(idx, FB_W, FB_H, PARALLAX_TOWN, 0, 0, 0, 0,
+                 PARALLAX_SRC_X, PARALLAX_SRC_Y, PARALLAX_VIEW_W, parallax_town_rows());
+    vid_window(idx, 0xFF, 0x1A, 0x46, 0x1E, 0x28);
+    rgb_of_index(rgb, idx);
+    out = parallax_composite(rgb, FB_W, FB_H);
+    ck(pix_eq(out + (72 * FB_W + 106) * 3, 0, 0, 0),
+       "the restore/speed dialog interior stays opaque");
+    ck(pix_eq(out + (20 * FB_W + 50) * 3, 255, 40, 200),
+       "sky outside the restore/speed dialog still opens");
+
+    parallax_reset();
+    parallax_set_sky(1);
+}
+
 static void t_logic(void)
 {
     printf("logic           ");
@@ -940,6 +1100,7 @@ int main(void)
     t_underground(); printf("ok\n");
     t_cave_holes();  printf("ok\n");
     t_satono_street(); printf("ok\n");
+    t_dialog();   printf("ok\n");
     t_logic();    printf("ok\n");
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;

@@ -279,6 +279,7 @@ void parallax_reset(void)
     for (int i = 0; i < nsets; i++) parallax_set_free(&sets[i]);
     nsets = 0;
     cave_mask_clear();
+    parallax_protect_reset();
     memset(&arm, 0, sizeof arm);
 }
 
@@ -449,11 +450,42 @@ static void cave_mask_set(const uint8_t *cells, int ox, int oy)
     cave_cells_on = 1;
 }
 
+/* Colour 0 is both a sky hole and the fill vid_window uses for a box.
+ * Pixels a box painted this frame are marked here so hole_at leaves them.
+ * 320x200 matches the MCGA frame vid_window addresses (TEXT_W / TEXT_H). */
+static uint8_t solid[200 * 320];
+
+void parallax_protect_reset(void)
+{
+    memset(solid, 0, sizeof solid);
+}
+
+void parallax_protect_rect(int x, int y, int w, int h)
+{
+    if (w <= 0 || h <= 0) return;
+    int x0 = x < 0 ? 0 : x;
+    int y0 = y < 0 ? 0 : y;
+    int x1 = x + w, y1 = y + h;
+    if (x0 >= 320 || y0 >= 200) return;
+    if (x1 > 320) x1 = 320;
+    if (y1 > 200) y1 = 200;
+    if (x1 <= x0 || y1 <= y0) return;
+    for (int yy = y0; yy < y1; yy++)
+        memset(solid + (size_t)yy * 320 + x0, 1, (size_t)(x1 - x0));
+}
+
+static int painted_solid(int sx, int sy)
+{
+    if ((unsigned)sx >= 320u || (unsigned)sy >= 200u) return 0;
+    return solid[(size_t)sy * 320 + sx] != 0;
+}
+
 void parallax_arm(const uint8_t *indexed, int sw, int sh, int kind, int scene,
                   double cam_x, double cam_y, double time_s,
                   int rx, int ry, int rw, int rh)
 {
     cave_mask_clear();
+    parallax_protect_reset();
     memset(&arm, 0, sizeof arm);
     if (!enabled || !indexed || sw < 1 || sh < 1 || rw < 1 || rh < 1) return;
     const ParallaxSet *s = kind == PARALLAX_TOWN ? parallax_for_town(scene)
@@ -574,6 +606,9 @@ static int hole_at(int sx, int sy)
 {
     if (sx < arm.rx || sy < arm.ry || sx >= arm.rx + arm.rw || sy >= arm.ry + arm.rh) return 0;
     if (sx < 0 || sy < 0 || sx >= arm.sw || sy >= arm.sh) return 0;
+    /* A dialog, menu or message box cleared this pixel to 0 on purpose.
+     * The sky around the box is still a hole; the interior stays black. */
+    if (painted_solid(sx, sy)) return 0;
     /* 0 is the cleared backdrop (town) or an empty cavern cell.  Tagged
      * backdrop pixels (0x80 / 0xC0) are the same window if the indexed frame
      * was not cleared, so a layer still replaces them and not the near strips,

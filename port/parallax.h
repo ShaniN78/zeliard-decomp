@@ -24,6 +24,9 @@
  * a hole there; a single black pixel in a wall is not.  A cavern layer shows
  * through an empty cell (ring value 0) and through black pixels that connect
  * to one.  Black dither inside a rock tile stays put.
+ * Dialog, menu and message boxes clear their interior to that same colour 0.
+ * parallax_protect_rect keeps those interiors the solid black the driver
+ * painted; sky outside the box is still a hole.
  */
 #ifndef ZEL_PARALLAX_H
 #define ZEL_PARALLAX_H
@@ -185,7 +188,13 @@ int  parallax_hides_backdrop(void);
 
 /* Paint armed layers into an output RGB buffer, only where the indexed pixel
  * is a hole (0) inside the window.  Returns rgb when there is nothing to do,
- * otherwise a buffer owned here. */
+ * otherwise a buffer owned here.
+ * A rectangle passed to parallax_protect_rect is not a hole, even where the
+ * indexed pixel is 0.  vid_window uses that for the interior it clears.
+ * parallax_arm and parallax_protect_reset drop the rectangles, so a new frame
+ * starts clear and the draw that follows registers the boxes it paints. */
+void parallax_protect_reset(void);
+void parallax_protect_rect(int x, int y, int w, int h);
 const uint8_t *parallax_composite(const uint8_t *rgb, int dw, int dh);
 
 #endif
